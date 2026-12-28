@@ -63,3 +63,49 @@
 ### Следующий шаг
 
 - Этап 1: клонировать `giga-edge-sdk` в `C:\dev\giga-edge-workspace`, зафиксировать commit hash, изучить реальные API/модули и составить карту.
+
+## Этап 1 — Скачивание репозитория и изучение SDK
+
+- **Дата:** 2026-12-28
+- **Статус:** выполнен ✅
+- **Репозиторий:** `https://github.com/salute-developers/giga-edge-sdk.git`, ветка `main`
+- **Commit SDK:** `2b6ffad3c4f07be7a1447f267c1e12009698c6eb` (кратко `2b6ffad`, сообщение `Giga Edge SDK 1.0.0`)
+- **Расположение:** `C:\dev\giga-edge-workspace\giga-edge-sdk`
+- **Состояние SDK:** `git status --short` пуст, исходники не изменялись, сборка не запускалась
+
+### Что изучено
+
+- `README.md`, `docs/configuration.md`, `docs/versioning.md`, `example/offline_assistant/` (`README.md`, `CMakeLists.txt`, `main.cpp`, `model/meta.json`).
+- Публичные заголовки: `lib/runtime`, `lib/runtime_manager`, `lib/model_layout`, `modules/assistant_core/contracts/{session,types}.h`, `modules/audio_io/{microphone,speaker}.h`, `modules/personalization`, `modules/tts/synthesized_audio.h`, `modules/mcp`, `modules/mcp_http`, `modules/web`, `modules/web_transport_curl`.
+- Сборочная система: корневой `CMakeLists.txt`, `cmake/{Module,Lib,SharedRuntime,Dependencies,presets/offline_assistant}.cmake`, `giga_edge/modules/*/module.cmake` и `CMakeLists.txt`, `tools/scripts/build_giga_edge.sh`, `tools/dependencies/CMakeLists.txt`, `tools/dependencies/sdk_deps.cmake`, `tools/scripts/download_dependencies.sh`.
+- Конфигурации демо-модели в `giga_edge/modules/assistant_core/tests/data/demo/` (`core/config.yaml`, `spotter/model/config.yaml`, `offline_assistant/model/config.yaml` и stub-версии, `tts/config.yaml`).
+- Состав моделей на Hugging Face (`ai-sage/GigaEdge-Models`, `ai-sage/GigaEdge-LLM`) через API списка файлов, без скачивания моделей.
+
+### Ключевые выводы
+
+- **Порядок работы с API:** `giga_edge::EnsureNodesRegistered()` → `ReadModelLayout()` → `RuntimeManager(layout.core, layout.parts, environments, features)` → capability (personalization, при необходимости MCP) → `InitialUpdateState()` → `Model()` → `Runtime::Subscribe<T>({}, edge, cb)` → `Runtime::Push<T>({}, input, value, external_data)`. Ядро графа принимает 5 входов: `audio` (`std::vector<float>`), `debug_text` (`std::string`), `manual_activation`, `cancel_session`, `dialogue_reset` (`bool`) — все five пушатся на каждом тике с одним `external_data` (номер тика).
+- **Аудио:** вход 16 кГц моно, 50 мс = 800 сэмплов (`float`). Выход TTS — `SynthesizedAudio{std::vector<float> samples, int sample_rate, bool is_last}`, поток кусками; проигрывание считается самим графом по длине аудио (`tts_playback_timer` в `core/config.yaml`), отдельного подтверждения от плеера нет.
+- **Платформенные ограничения audio_io:** в SDK нет Android-реализаций микрофона/динамика. `CreateMacosMicrophone` / `CreateMacosSpeaker` — macOS; `CreateArecordMicrophone` / `CreateAplaySpeaker` — только `#if defined(__linux__) && !defined(__ANDROID__)`; на Android остаётся stub `audio_io/stub/factory.cpp`, бросающий `NotSupported`. Захват/вывод звука приложение должно делать через Android `AudioRecord`/`AudioTrack` и передавать чанки в C++.
+- **Preset `offline_assistant`:** модули `assistant_core audio_io common events features function_calling llm mcp mcp_http model personalization smart_home_ha spotter synthesis_text tts web web_transport_curl`; бэкенды `TFLITE_ENABLED=ON`, `ONNXRUNTIME_ENABLED=ON`, `USE_VITS_BACKEND=ON`, `LLAMA_CPP_ENABLED=ON`. Скрипт добавляет `web_transport_curl` → сборку curl + OpenSSL (для Android, `ANDROID_STL=c++_shared`).
+- **Артефакты Android:** библиотеки SDK по умолчанию статические (`*_lib`, `*_module`), итоговый агрегат — INTERFACE-цель `giga_edge_runtime`. Для упаковки в APK предусмотрен `-DCOMPILE_SHARED_RUNTIME=ON` (`--giga-edge-args`): создаётся `libgiga_edge_runtime.so` (`giga_edge_runtime_shared`, `OUTPUT_NAME giga_edge_runtime`) со всеми статическими библиотеками через WHOLE_ARCHIVE, плюс установка заголовков/jsoncpp и CMake-пакета `giga_edge::giga_edge_runtime`. Также нужна `libc++_shared.so` из NDK.
+- **Модели:** `GigaEdge-Models`: `core/`, `spotter/model/{config.yaml,hotword.tflite}`, `asr/model/{config.yaml,model.onnx,model.weights,vocab.txt}`, `eou/model/{config.yaml,eou.onnx}`, `offline_assistant/model/{config.yaml,config_*_stub.yaml}`, `tts/model/{config.yaml,models/*.onnx,text/ru/*}`; `GigaEdge-LLM`: `function_calling/model/{config.yaml,function_calling.gguf}`. Wake word — TFLite на признаках `features`/`feature_iterator`; ASR/EOU/TTS — ONNX Runtime; LLM — llama.cpp GGUF. В `core/config.yaml` слоты `spotter`, `offline_assistant`, `tts`; фичи `offline_assistant`, `assistant_debug_text`, `tts` включают реальные версии вместо stub; `tts` — optional part.
+- **MCP/Home Assistant:** в `example/offline_assistant/main.cpp` подключение MCP обязательно (`GIGA_EDGE_HA_TOKEN`, `CreateCurlWebTransport`, `CreateHttpConnection`, `CreateMcpCapability`, `OnConnectionAdded("ha", ...)`, ожидание `GetServerIds()`). В нашем приложении до этапов 9–10 MCP не подключаем: этот блок не переносим, используем только локальные возможности графа.
+- **JNI-план:** C++ фасад (нативный слой) поверх `giga_edge::RuntimeManager`/`Runtime`, владеющий моделью и подписками, с JNI-методами инициализации/загрузки модели/пуша аудио/активации/отмены/сброса и колбэками в Kotlin для `user_query_text`, `assistant_session`, `tts_audio`; Kotlin/Java владеет `AudioRecord` (16 кГц моно PCM16 → float, 800 сэмплов) и `AudioTrack` (частота из `SynthesizedAudio.sample_rate`). SDK встраивать либо через `add_subdirectory` с `PRESET=offline_assistant` и `CMAKE_PREFIX_PATH=build_android_arm64/install` (как `example/offline_assistant/CMakeLists.txt`), либо через установленный `libgiga_edge_runtime.so` + `find_package(giga_edge_runtime CONFIG REQUIRED)`; `System.loadLibrary("c++_shared")` и `System.loadLibrary("giga_edge_runtime")` (или собственной JNI-библиотеки, линкующейся с runtime). Перед загрузкой модели обязательно `giga_edge::EnsureNodesRegistered()`.
+
+### Риски для этапа 2 (Windows-host → Android-target)
+
+- `tools/dependencies/CMakeLists.txt` (ветка `if(BUILD_CURL AND NOT WIN32)` → `elseif(ANDROID)`): для OpenSSL определяется `NDK_HOST_TAG` только для host `Linux`/`Darwin`, иначе `FATAL_ERROR "Unsupported host OS for Android NDK build: ${CMAKE_HOST_SYSTEM_NAME}"` — на Windows-host сборка curl/OpenSSL по текущему скрипту упадёт без адаптации.
+- Там же сборка OpenSSL вызывает `./Configure`, `make -j8`, `make install_sw` — в Git Bash на Windows нет `make` (нужен `make`/mingw32-make или иная адаптация).
+- `tools/scripts/build_giga_edge.sh`: `HOST_PROTOC_EXE` получает суффикс `.exe` только при `TARGET_OS == windows_x64`; для `android_arm64` проверяется путь без `.exe`, поэтому `Protobuf_PROTOC_EXECUTABLE`/`protobuf_PROTOC_EXECUTABLE` могут не передаться (хотя `tools/dependencies/CMakeLists.txt` для host-инструментов использует `CMAKE_EXECUTABLE_SUFFIX`).
+- Для `android_arm64` скрипт не передаёт `-G Ninja` явно (в отличие от `windows_x64`); нужен `CMAKE_GENERATOR=Ninja` (как в инструкции) и контроль наследования окружения `vcvars64`/Git Bash; NDK toolchain сбрасывает `CMAKE_C_FLAGS`/`CMAKE_CXX_FLAGS`, скрипт передаёт их явно.
+- `example/offline_assistant/CMakeLists.txt` рассчитан на `build_macos_arm64` и `protoc` без `.exe`; для Android-проекта потребуются свои `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `ANDROID_ABI=arm64-v8a`, `ANDROID_PLATFORM=android-31`, `ANDROID_STL=c++_shared`, путь к NDK и host `protoc.exe`.
+- Для TTS/сети на Android: curl/OpenSSL собираются статически; в `tools/dependencies/CMakeLists.txt` есть предупреждение об отсутствии CA bundle в кросс-сборке (`CURL_CA_FALLBACK`/`CURLOPT_CAINFO`/`SSL_CERT_FILE`/`SSL_CERT_DIR`) — учесть при HTTPS (этапы 9–10).
+
+### Проверки
+
+- `git -C giga-edge-sdk rev-parse HEAD` → `2b6ffad3c4f07be7a1447f267c1e12009698c6eb`; `git -C giga-edge-sdk status --short` → пусто.
+- Сборка и изменения в `giga-edge-sdk` не выполнялись.
+
+### Следующий шаг
+
+- Этап 2: проверить кросс-сборку Windows → Android ARM64 (dry-run, затем реальная сборка по инструкции), зафиксировать логи в `logs/stage-02/` и при необходимости минимально адаптировать сборочные скрипты/зависимости.
