@@ -109,3 +109,52 @@
 ### Следующий шаг
 
 - Этап 2: проверить кросс-сборку Windows → Android ARM64 (dry-run, затем реальная сборка по инструкции), зафиксировать логи в `logs/stage-02/` и при необходимости минимально адаптировать сборочные скрипты/зависимости.
+
+## Этап 2 — Проверка кросс-сборки Windows → Android ARM64
+
+- **Дата:** 2026-12-28
+- **Статус:** выполнен ✅
+- **Commit SDK:** `2b6ffad3c4f07be7a1447f267c1e12009698c6eb` (`2b6ffad`), SDK не изменялся
+- **Окружение:** Git Bash запущен из `vcvars64.bat` (VS 2022 Build Tools 17.14.47), `cl.exe` 19.44.35230 в PATH; CMake 3.31.6-msvc6, Ninja 1.12.1, Android NDK 29.0.14206865 (r29), `CMAKE_GENERATOR=Ninja`
+- **NDK:** `C:\Users\user\AppData\Local\Android\Sdk\ndk\29.0.14206865`, `build/cmake/android.toolchain.cmake` и `toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe` на месте
+
+### 2.1. Dry-run
+
+Команда:
+
+```bash
+./tools/scripts/build_giga_edge.sh --target-os android_arm64 \
+  --ndk-root "$ANDROID_NDK_HOME" --android-api 31 \
+  --preset offline_assistant --skip-tests --dry-run
+```
+
+- Результат: `EXIT_CODE=0`.
+- Вывод: `DRY-RUN target_os=android_arm64 build_type=Release`, preset `offline_assistant` с 18 модулями, `tflite=true tflite_xnnpack=false onnxruntime=true llama_cpp=true ncnn=false enhance=false curl=true common_deps=true`, `build_testing=false`.
+- Важно: dry-run не компилирует код и не доказывает работоспособность toolchain; реальная компиляция проверена отдельным probe ниже.
+- Лог: `logs/stage-02/dry-run.log`.
+
+### 2.2. Изолированный Android CMake probe
+
+Создан отдельный проект `android_probe` (`CMakeLists.txt` + `probe.cpp`) в `C:\dev\giga-edge-workspace` (корневой `CMakeLists.txt` SDK не использовался).
+
+- Конфигурация: `cmake -S android_probe -B build_android_probe -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 -DANDROID_STL=c++_shared -DCMAKE_SYSTEM_NAME=Android` → `CONFIGURE_EXIT_CODE=0`.
+- Компилятор: Clang 21.0.0 из NDK (`clang.exe` / `clang++.exe`).
+- Сборка: `cmake --build build_android_probe` → `BUILD_EXIT_CODE=0`, создан `build_android_probe/libandroid_probe.so` (6432 байта).
+- Проверка ELF: `llvm-readelf.exe -h build_android_probe/libandroid_probe.so` → `Class: ELF64`, `Type: DYN (Shared object file)`, `Machine: AArch64`, `READELF_EXIT_CODE=0`.
+- Итог: **`PROBE_RESULT=PASSED`**.
+- Лог: `logs/stage-02/probe.log`.
+
+### 2.3. Диагностика окружения и замечания
+
+- Лог проверки окружения: `logs/stage-02/env-check.log` (`env-check.sh`).
+- В Git Bash пути NDK имеют POSIX-вид `/c/...`, но CMake/toolchain корректно получил Windows-путь `C:/Users/...`; конвертация MSYS сработала.
+- `make` в окружении отсутствует (ожидаемо для Git Bash), `perl` есть в `/usr/bin/perl`.
+- Подтверждённые риски для этапа 3 (пока не исправлялись, SDK не менялся):
+  - в `tools/dependencies/CMakeLists.txt` ветка OpenSSL для Android поддерживает только host `Linux`/`Darwin` и падает с `FATAL_ERROR "Unsupported host OS for Android NDK build: ${CMAKE_HOST_SYSTEM_NAME}"` на Windows-host;
+  - там же используются `./Configure`, `make -j8`, `make install_sw`;
+  - `tools/scripts/build_giga_edge.sh` добавляет `.exe` к host `protoc` только для `TARGET_OS == windows_x64`, а для `android_arm64` проверяет путь без `.exe`.
+- Вывод этапа 2: базовая цепочка Windows-host → Android-arm64 (Git Bash + MSVC environment + CMake + Ninja + NDK r29) работает; критерий этапа 2 выполнен. Тяжёлые зависимости SDK на этапе 2 не скачивались, SDK не собирался.
+
+### Следующий шаг
+
+- Этап 3: собрать SDK для `android_arm64` (`--target-os android_arm64 --ndk-root "$ANDROID_NDK_HOME" --android-api 31 --preset offline_assistant --skip-tests`), предварительно устранив минимальные Windows-host блокеры в сборочных скриптах/зависимостях и сохранив полные логи в `logs/stage-03/`.
