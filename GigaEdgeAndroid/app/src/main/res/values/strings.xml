@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Giga Edge</string>
-    <string name="shell_subtitle">Минимальный каркас Android-приложения для POCO M4 Pro 4G. Голосовой ассистент, микрофон, JNI и сеть ещё не подключены.</string>
+    <string name="shell_subtitle">Каркас Android-приложения для POCO M4 Pro 4G. Проверка микрофона и динамика работает локально; голосовой ассистент, Giga Edge, JNI и сеть ещё не подключены.</string>
     <string name="state_caption">СОСТОЯНИЕ КАРКАСА</string>
     <string name="state_idle">Idle</string>
     <string name="state_running">Running</string>
@@ -11,4 +11,37 @@
     <string name="error_detail">Сбой каркаса: %1$s</string>
     <string name="error_unknown">неизвестная ошибка</string>
     <string name="shell_note">Start и Stop переключают только локальное состояние этого экрана. Это проверка установки, запуска и пересоздания Activity, а не запуск голосового ассистента.</string>
+
+    <string name="audio_section_title">Проверка аудио (без Giga Edge)</string>
+    <string name="audio_section_note">Микрофон и динамик проверяются только по нажатию кнопок. Аудио не сохраняется на диск и не передаётся в сеть. При уходе с экрана или повороте запись и воспроизведение останавливаются.</string>
+    <string name="mic_caption">МИКРОФОН</string>
+    <string name="speaker_caption">ДИНАМИК</string>
+    <string name="mic_status_idle">Микрофон: не записывается</string>
+    <string name="mic_status_recording">Запись: %1$d Гц, mono, PCM16</string>
+    <string name="mic_status_recording_fallback">Запись: %1$d Гц, mono, PCM16 (16 кГц недоступны)</string>
+    <string name="mic_status_stopped">Запись остановлена</string>
+    <string name="mic_permission_denied">Нет разрешения RECORD_AUDIO — запись не начата</string>
+    <string name="mic_error_init">Не удалось инициализировать AudioRecord (16 кГц и резервные частоты недоступны)</string>
+    <string name="mic_error_format">Ошибка микрофона: %1$s</string>
+    <string name="mic_error_settings_unavailable">Не удалось открыть настройки приложения</string>
+    <string name="audio_metrics_idle">Уровень: 0/100 (RMS 0, пик 0) • 0.0 с</string>
+    <string name="audio_metrics_format">Уровень: %1$d/100 (RMS %2$d, пик %3$d) • %4$s с</string>
+    <string name="action_start_recording">Start Recording</string>
+    <string name="action_stop_recording">Stop Recording</string>
+    <string name="action_play_tone">Play Test Tone</string>
+    <string name="tone_status_idle">Тон 440 Гц: не воспроизводится</string>
+    <string name="tone_status_preparing">Подготовка тестового тона 440 Гц…</string>
+    <string name="tone_status_playing">Воспроизведение тестового тона 440 Гц (%1$d Гц, mono, PCM16)…</string>
+    <string name="tone_status_done">Тестовый тон воспроизведён (%1$d Гц)</string>
+    <string name="tone_status_stopped">Воспроизведение тестового тона остановлено</string>
+    <string name="tone_error_init">Не удалось инициализировать AudioTrack (24 кГц и резервные частоты недоступны)</string>
+    <string name="tone_error_format">Ошибка AudioTrack: %1$s</string>
+
+    <string name="mic_permission_title">Доступ к микрофону</string>
+    <string name="mic_permission_rationale">Микрофон нужен только для локальной проверки записи: приложение покажет уровень сигнала и длительность. Аудио не сохраняется на диск и не отправляется в сеть. Разрешить доступ?</string>
+    <string name="mic_permission_continue">Продолжить</string>
+    <string name="mic_permission_cancel">Отмена</string>
+    <string name="mic_permission_settings_title">Разрешение на микрофон отключено</string>
+    <string name="mic_permission_settings_message">Чтобы проверить микрофон, разрешите доступ в настройках приложения: «Разрешения → Микрофон → Разрешить».</string>
+    <string name="mic_permission_open_settings">Открыть настройки</string>
 </resources>

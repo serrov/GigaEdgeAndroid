@@ -268,3 +268,55 @@
 ### Следующий шаг
 
 - Этап 5: проверить микрофон и динамик Android без Giga Edge — `AudioRecord` (mono PCM16, предпочтительно 16 kHz, проверка `STATE_INITIALIZED` и кодов `read()`), запрос `RECORD_AUDIO` во время работы, отображение уровня/длительности без сохранения на диск, `AudioTrack` с тестовым тоном, ручное тестирование на POCO.
+
+## Этап 5 — Проверка микрофона и динамика Android без Giga Edge
+
+- **Дата:** 2026-12-28
+- **Статус:** выполнен ✅
+- **Проект:** `C:\dev\giga-edge-workspace\GigaEdgeAndroid`
+- **Устройство:** POCO M4 Pro 4G `2201117PG` (codename `fleur`), серийник `<serial>`, Android 13 / API 33, `arm64-v8a`, HyperOS/MIUI `OS1.0 V816.0.8.0.TKERUXM`, `adb` статус `device`
+
+### 5.1. Реализация
+
+- Добавлен `AudioProbeController.kt`: запись и воспроизведение только по нажатию пользователя, без Giga Edge, JNI и сети.
+- `RECORD_AUDIO` запрашивается во время работы: сначала пояснительный диалог, затем системный запрос. Если разрешение отключено навсегда, приложение предлагает открыть настройки приложения. До получения разрешения запись не начинается.
+- `AudioRecord`: mono PCM16, предпочтительный sample rate 16 kHz; резервные частоты 48/44.1/22.05/8 kHz. Проверяются `AudioRecord.getMinBufferSize()`, `STATE_INITIALIZED` и отрицательные коды `read()`; буфер около 100 мс. Аудио не сохраняется на диск: в памяти считаются RMS, пик, уровень 0–100 по dBFS и длительность.
+- `AudioTrack`: тестовый синус 440 Гц длительностью 600 мс, предпочтительно 24 kHz (резерв 48/44.1 kHz), режим `MODE_STREAM`; проверяются `write()`/`WRITE_BLOCKING`, `getPlayState()` и `getPlaybackHeadPosition()`, по завершении дорожка останавливается и освобождается.
+- Запись и тон останавливаются по кнопкам, в `onStop()` (уход в фон/поворот) и при `onDestroy()`; фоновой записи нет.
+- В `AndroidManifest.xml` добавлено только `android.permission.RECORD_AUDIO`. В APK по-прежнему нет `lib/`, нативного кода, сетевых разрешений и сторонних зависимостей.
+- UI: блок «Проверка аудио (без Giga Edge)» с индикатором уровня, RMS/пиком, длительностью и отдельными кнопками `Start/Stop Recording` и `Play Test Tone`.
+- `README.md` обновлён: сборка, установка, ручная проверка микрофона/динамика, проверка освобождения ресурсов и команды logcat.
+
+### 5.2. Сборка APK
+
+- Первая попытка (`logs/stage-05/build-attempt-01.log`) упала на компиляции Kotlin: `Unresolved reference 'playbackState'` — в публичном SDK используется `getPlayState()`, а не скрытый `getPlaybackState()`. Дополнительно воспроизведение переведено на `MODE_STREAM`, чтобы надёжно определять завершение по `getPlaybackHeadPosition()`.
+- Итоговая команда: `.\gradlew.bat --offline assembleDebug --console=plain` (лог `logs/stage-05/build-attempt-02.log`).
+- Результат: **`BUILD SUCCESSFUL in 4s`**, 33 задачи, `BUILD_EXIT=0`.
+- APK: `C:\dev\giga-edge-workspace\GigaEdgeAndroid\app\build\outputs\apk\debug\app-debug.apk`, размер **2 413 688 байт**, SHA-256 `7008EECB1D62C6AC28CFD5E8A7A14F88CD045A9AC7D9AD50364A39AECE1F73E0` (`logs/stage-05/apk-info.txt`).
+- `aapt2 dump badging`: `com.gigaedge.android`, versionCode 1 / versionName 0.1.0, minSdk 31, targetSdk 34, compileSdk 34, label `Giga Edge`, launchable activity `com.gigaedge.android.MainActivity`; единственное разрешение — `android.permission.RECORD_AUDIO`; `native-code` отсутствует.
+
+### 5.3. Установка и запуск
+
+- `adb install -r` → `Performing Streamed Install` → `Success`, `INSTALL_EXIT=0` (`logs/stage-05/install-attempt-01.log`).
+- Холодный запуск: `am start -W -n com.gigaedge.android/.MainActivity` → `Status: ok`, `LaunchState: COLD`, `TotalTime: 624` мс (`logs/stage-05/launch-attempt-01.log`); приложение на переднем плане, PID 13048.
+- Начальный экран: `screen-01-initial.png`; падений в logcat нет.
+
+### 5.4. Проверка на POCO
+
+- **Разрешение и запись:** пользователь нажал `Start Recording` → пояснительный диалог → «Продолжить» → системное разрешение выдано (`RECORD_AUDIO: granted=true, flags=[ USER_SET]`). Запись стартовала: `AudioRecord started: actualRate=16000 Hz, channels=mono, encoding=PCM16, bufferBytes=3200, minBufferBytes=1280, fallback=false` (`screen-02-recording.png`). На экране `Запись: 16000 Гц, mono, PCM16`; при речи уровень менялся (например, 35/100, RMS 375, пик 867), длительность росла (`screen-07-recording-before-rotation.png`).
+- **Остановка записи:** пользователь нажал `Stop Recording`; UI показал `Запись остановлена`, кнопка снова `Start Recording`, `Play Test Tone` доступна (`screen-03-recording-stopped.png`). В логе `AudioRecord released (wasRecording=true)`; зелёный индикатор микрофона в статус-баре исчез.
+- **Тестовый тон:** пользователь нажал `Play Test Tone` и подтвердил, что звук слышен. В логе `AudioTrack started: rate=24000 Hz, channels=mono, encoding=PCM16, durationMs=600, frequencyHz=440.0, bufferBytes=4800`, затем `AudioTrack released (rate=24000)`; UI показал `Тестовый тон воспроизведён (24000 Гц)` (`screen-04-tone-completed.png`). Несколько повторных нажатий также завершились без ошибок.
+- **Фон:** при активной записи приложение переведено на рабочий стол через `am start -a android.intent.action.MAIN -c android.intent.category.HOME`; `AudioRecord released (wasRecording=true)`, запись не продолжилась в фоне. После возврата UI показывает `Запись остановлена` (`screen-05-recording-before-background.png`, `screen-06-after-background.png`).
+- **Поворот/пересоздание Activity:** при активной записи выполнены `wm user-rotation lock 1` → `lock 0`. Запись остановлена и освобождена (`AudioRecord released (wasRecording=true)`), Activity пересоздана без падений; после поворота UI снова в исходном состоянии `Микрофон: не записывается`, `0/100`, `0.0 с` (`screen-08-landscape-after-rotation.png`, `screen-09-portrait-after-rotation.png`). Исходный режим `lock 0` восстановлен.
+- **Ресурсы:** `dumpsys audio` показывает только события `rec start`/`rec stop`/`rec update` и `rec stop` последним; активной записи нет. `dumpsys media.audio_flinger` не показывает активных дорожек. Сводка: `logs/stage-05/audio-state-after-tests.txt`.
+- **Падения:** `FATAL EXCEPTION`/`AndroidRuntime` crash в логах этапа нет.
+- **Восстановление телефона:** для тестов была включена настройка «Не выключать экран» (`stay_on_while_plugged_in=7`); после проверок пользователь выключил её, текущее значение `0`. Поворот возвращён в `lock 0`.
+- **Доказательства:** `logs/stage-05/verify-summary.md`, `device-check.txt`, `apk-info.txt`, `audio-state-after-tests.txt`, `build-attempt-01.log` (ошибка), `build-attempt-02.log` (успех), `install-attempt-01.log`, `launch-attempt-01.log`, `recording-logcat.txt`, `recording-stopped-logcat.txt`, `tone-logcat.txt`, `background-stop-logcat.txt`, `rotation-landscape-logcat.txt`, `rotation-portrait-logcat.txt`, скриншоты `screen-01`…`screen-09`.
+
+### Критерий завершения этапа 5
+
+- Запись с микрофона определяется (16 kHz, mono, PCM16), уровень и длительность отображаются, тестовый звук 440 Гц слышен, аудиоресурсы освобождаются при остановке, уходе в фон и повороте, зависаний и утечек не обнаружено. **Критерий выполнен.**
+
+### Следующий шаг
+
+- Этап 6: скачать модели Giga Edge и подключить собранный SDK через Android NDK/CMake и JNI — загрузка `GigaEdge-Models`, wake word «Гига Ёж», ASR, TTS и воспроизведение TTS через `AudioTrack`, пока без Home Assistant/MCP и без сети.
