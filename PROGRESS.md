@@ -218,3 +218,53 @@
 ### Следующий шаг
 
 - Этап 4: создать минимальный каркас Android-приложения (без Giga Edge и сети), установить и запустить на POCO M4 Pro 4G; предварительно подтвердить RSA-отпечаток на телефоне (сейчас `adb devices` показывает `unauthorized`).
+
+## Этап 4 — Каркас Android-приложения и установка на POCO
+
+- **Дата:** 2026-12-28
+- **Статус:** выполнен ✅
+- **Проект:** `C:\dev\giga-edge-workspace\GigaEdgeAndroid`
+- **Устройство:** POCO M4 Pro 4G `2201117PG` (codename `fleur`), серийник `<serial>`, Android 13 / API 33, `arm64-v8a`, HyperOS/MIUI `OS1.0 V816.0.8.0.TKERUXM`, `adb` статус `device`
+
+### 4.1. Проект и ограничения этапа
+
+- Kotlin 2.0.21, Android Gradle Plugin 8.7.3, Gradle wrapper 8.10.2 (`gradle-8.10.2-bin.zip`), JDK 17 (Temurin 17.0.21.1+2).
+- `compileSdk = 34`, `targetSdk = 34` (актуальная установленная платформа `android-34`), `minSdk = 31`, `abiFilters = ["arm64-v8a"]`.
+- Структура: `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties`, `gradlew`/`gradlew.bat`/`gradle/wrapper/`, `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, `MainActivity.kt`, `res/layout/activity_main.xml`, `res/values/{strings,colors,themes}.xml`, `res/drawable/*`, `README.md`.
+- `MainActivity` — `android.app.Activity` без AndroidX; состояние `ShellState` (`IDLE`, `RUNNING`, `ERROR`) хранится в `onSaveInstanceState` и восстанавливается в `onCreate`; `render()` обновляет текст/цвет индикатора и доступность кнопок.
+- Start переводит в `Running`, Stop — в `Idle`; `Error` — аварийное состояние каркаса при неожиданном сбое/повреждённом сохранённом состоянии. Фиктивных кнопок голосового ассистента нет.
+- Намеренно отсутствуют: JNI/нативный код, микрофон/динамик, аудиоразрешения, сеть, Home Assistant, MCP, AndroidX/Compose, сторонние зависимости. В APK нет `lib/` и нет `uses-permission`.
+- `README.md` содержит команды сборки, установки, запуска и ручной проверки на POCO.
+
+### 4.2. Сборка APK
+
+- Команда: `cd C:\dev\giga-edge-workspace\GigaEdgeAndroid; .\gradlew.bat --offline assembleDebug --console=plain` (лог `logs/stage-04/build-attempt-01.log`).
+- Результат: **`BUILD SUCCESSFUL in 30s`**, 33 задачи, `EXIT_CODE=0`.
+- Замечание: AGP 8.7.3 выводит предупреждение о SDK XML version 4 от более новых установленных SDK tools; на сборку не влияет.
+- APK: `C:\dev\giga-edge-workspace\GigaEdgeAndroid\app\build\outputs\apk\debug\app-debug.apk`, размер **2 359 051 байт**, SHA-256 `6A7A85B3207E0A382FF21A25696BB222DCDCBC388CC2B1B6FA387B697AB48EB2` (`logs/stage-04/apk-info.txt`).
+- `aapt2 dump badging`: `package name='com.gigaedge.android'`, `versionCode=1`, `versionName=0.1.0`, `minSdk=31`, `targetSdk=34`, `compileSdk=34`, label `Giga Edge`, launchable activity `com.gigaedge.android.MainActivity`.
+
+### 4.3. Установка на POCO (MIUI/HyperOS)
+
+- Первые попытки `adb install -r` (`install.log`, `install-attempt-02.log`) и `pm install` (`pm-install-attempt.log`) падали с `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`: экран POCO был выключен/заблокирован, а на MIUI/HyperOS не была включена «Установка через USB» (Install via USB).
+- После разблокировки телефона и включения «Установка через USB» установка прошла: `Performing Streamed Install` → `Success`, `EXIT_CODE=0` (`logs/stage-04/install-attempt-03.log`).
+- Дополнительно на телефоне для тестов включены «Не выключать экран» (Stay awake; `stay_on_while_plugged_in=7`, изначально было `0`) и, по словам пользователя, «Отладка по USB (Настройки безопасности)». Ввод касаний через `adb shell input` при этом всё равно запрещён MIUI (`SecurityException: INJECT_EVENTS`), а `settings put system` — `WRITE_SETTINGS`; Start/Stop нажимались пользователем вручную, поворот выполнялся через `wm user-rotation`.
+- Настройка «Не выключать экран» оставлена включённой на время тестов этапа 5; при желании её можно выключить в «Для разработчиков».
+
+### 4.4. Проверка на устройстве
+
+- **Запуск:** `adb shell am start -W -n com.gigaedge.android/.MainActivity` → `Status: ok`, `LaunchState: COLD`, `TotalTime: 489` мс, PID 11258 (`launch-attempt-01.log`). После `am force-stop` повторный холодный запуск → `Status: ok`, `LaunchState: COLD`, `TotalTime: 402` мс, PID 12590 (`launch-attempt-03-cold.log`). `topResumedActivity = com.gigaedge.android/.MainActivity`.
+- **Отсутствие падений:** в `final-logcat.txt` и остальных логах нет `FATAL EXCEPTION`/`AndroidRuntime` crash; приложение остаётся на переднем плане.
+- **Start:** пользователь нажал Start на телефоне → индикатор `Running`, зелёная точка, Start неактивна, Stop активна (`screen-08-running-portrait.png`).
+- **Stop:** пользователь нажал Stop → индикатор `Idle`, Start активна, Stop неактивна (`screen-11-idle-after-stop.png`).
+- **Поворот/пересоздание Activity:** `wm user-rotation lock 1` (ландшафт) → в логе `finishDrawing of relaunch: Window{... MainActivity}` (Activity пересоздана, PID 11258 сохранён) → состояние `Running` сохранилось (`screen-09-running-landscape.png`); `wm user-rotation lock 0` (портрет) → снова `finishDrawing of relaunch` → `Running` сохранилось (`screen-10-running-portrait-after-rotation.png`). Исходный режим `lock 0` восстановлен.
+- **Холодный старт после Stop:** приложение снова открылось в `Idle` (`screen-12-cold-relaunch-idle.png`).
+- **Доказательства:** `logs/stage-04/verify-summary.md`, `device-check.txt`, `apk-info.txt`, `build-attempt-01.log`, `install-attempt-03.log`, `launch-attempt-01.log`, `launch-attempt-03-cold.log`, `final-logcat.txt`, `rotate-running-logcat.txt`, `rotate-back-logcat.txt`, скриншоты `screen-05`…`screen-12`.
+
+### Критерий завершения этапа 4
+
+- Debug APK собран, установлен на POCO через adb, приложение запускается, не падает, Start/Stop меняют состояние, поворот/пересоздание Activity сохраняет состояние. **Критерий выполнен.**
+
+### Следующий шаг
+
+- Этап 5: проверить микрофон и динамик Android без Giga Edge — `AudioRecord` (mono PCM16, предпочтительно 16 kHz, проверка `STATE_INITIALIZED` и кодов `read()`), запрос `RECORD_AUDIO` во время работы, отображение уровня/длительности без сохранения на диск, `AudioTrack` с тестовым тоном, ручное тестирование на POCO.

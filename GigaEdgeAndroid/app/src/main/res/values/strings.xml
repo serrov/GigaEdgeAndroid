@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Giga Edge</string>
+    <string name="shell_subtitle">Минимальный каркас Android-приложения для POCO M4 Pro 4G. Голосовой ассистент, микрофон, JNI и сеть ещё не подключены.</string>
+    <string name="state_caption">СОСТОЯНИЕ КАРКАСА</string>
+    <string name="state_idle">Idle</string>
+    <string name="state_running">Running</string>
+    <string name="state_error">Error</string>
+    <string name="action_start">Start</string>
+    <string name="action_stop">Stop</string>
+    <string name="error_detail">Сбой каркаса: %1$s</string>
+    <string name="error_unknown">неизвестная ошибка</string>
+    <string name="shell_note">Start и Stop переключают только локальное состояние этого экрана. Это проверка установки, запуска и пересоздания Activity, а не запуск голосового ассистента.</string>
+</resources>
