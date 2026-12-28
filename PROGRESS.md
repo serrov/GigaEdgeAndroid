@@ -158,3 +158,63 @@
 ### Следующий шаг
 
 - Этап 3: собрать SDK для `android_arm64` (`--target-os android_arm64 --ndk-root "$ANDROID_NDK_HOME" --android-api 31 --preset offline_assistant --skip-tests`), предварительно устранив минимальные Windows-host блокеры в сборочных скриптах/зависимостях и сохранив полные логи в `logs/stage-03/`.
+
+## Этап 3 — Сборка SDK для Android arm64
+
+- **Дата:** 2026-12-28
+- **Статус:** выполнен ✅
+- **Commit SDK:** базовый `2b6ffad3c4f07be7a1447f267c1e12009698c6eb` + локальный commit `9456bd9f7fb35a2f14b7dc959102c9a312856716` (`build: support Windows host for android_arm64 cross-build`), рабочее дерево SDK чистое; патч сохранён в `logs/stage-03/sdk-windows-host.patch`
+- **Цель:** `android_arm64` (`arm64-v8a`), `ANDROID_PLATFORM=android-31`, `ANDROID_STL=c++_shared`, NDK r29 `29.0.14206865`, preset `offline_assistant`, Release, тесты OFF, APK не создавался
+- **Хост:** Windows 11, Git Bash из `vcvars64.bat` (MSVC 19.44.35230), CMake 3.31.6-msvc6, Ninja 1.12.1, NDK r29
+
+### 3.1. Подготовка Windows-host инструментов
+
+- Для OpenSSL на Android (POSIX `Configure`/`Makefile`) установлены локальные Windows-инструменты:
+  - GNU Make 4.4.1 (`ezwinports.make`, `C:\Users\user\AppData\Local\Microsoft\WinGet\Links\make.exe`), лог `logs/stage-03/install-make.log`;
+  - Strawberry Perl 5.42.3.2 (`StrawberryPerl.StrawberryPerl`), лог `logs/stage-03/install-strawberry.log`.
+- `perl.exe` Strawberry Perl имеет `$^O=MSWin32` и не подходит для `./Configure` OpenSSL под Unix-подобную цель (`This perl implementation doesn't produce Unix like paths`). Используется `/usr/bin/perl` из Git Bash (MSYS/Cygwin Perl 5.44.0).
+- В Git Bash Perl не хватало pure-Perl модулей для OpenSSL `Configure`/Makefile. Локально собраны/скопированы `Locale::Maketext`, `Locale::Maketext::Simple`, `ExtUtils::MakeMaker`, `Pod::*`, `IPC::Cmd`, `Params::Check`, `Module::Load::Conditional`; проверка загрузки — `logs/stage-03/inspect-perl4.sh`. Модули установлены в `C:\Program Files\Git\usr\share\perl5\site_perl` (без `PERL5LIB`, так как MSYS искажает пути в переменных окружения при вызове native `make`).
+- Пробная кросс-сборка OpenSSL 3.6.0 для Android в `logs/stage-03/openssl-probe*.{sh,log}` прошла: `libssl.a`/`libcrypto.a` собраны под `linux-aarch64`, установка `make install_sw` успешна.
+- WSL2/Ubuntu/VM/Docker не использовались.
+
+### 3.2. Ошибки и минимальные правки SDK
+
+1. **Попытка 01** (`logs/stage-03/build-attempt-01.log`): зависимости скачались, но конфигурация упала на `CMake Error at CMakeLists.txt:239: Unsupported host OS for Android NDK build: Windows` — ветка OpenSSL для Android поддерживала только host `Linux`/`Darwin`.
+2. **Локальный патч SDK** (commit `9456bd9`, 4 файла):
+   - `tools/dependencies/CMakeLists.txt`:
+     - добавлен NDK host tag `windows-x86_64`;
+     - для Android на Windows-host OpenSSL конфигурируется/собирается/устанавливается через Git Bash + GNU Make (хелпер `tools/dependencies/openssl_android_windows_host.sh.in`, генерируется в build-дерево), с `CC/CXX/AR/RANLIB` из NDK;
+     - host-инструменты `protoc`/`flatc` получают суффикс `.exe` по `CMAKE_HOST_WIN32` (а не по target OS);
+     - установка `ONNXConfig.cmake` на Windows-host (включая Android-кросс-сборку) выполняется CMake-скриптом `patch_onnx_config.cmake`, а не `sed`.
+   - `tools/dependencies/openssl_android_windows_host.sh.in`: POSIX-хелпер для Git Bash: `Configure linux-aarch64 --prefix=... --libdir=lib --openssldir=... no-shared no-tests no-unit-test no-engine no-module -D__ANDROID_API__=31`, `make -j8`, `make install_sw`; `SHELL=/usr/bin/bash`, PATH с NDK clang и GNU Make.
+   - `tools/scripts/build_giga_edge.sh`:
+     - определение Windows-host (`MINGW*`/`MSYS*`/`CYGWIN*`), нормализация путей через `cygpath -m` для `GIGA_EDGE_ROOT`, `BUILD_DIRECTORY_OVERRIDE`, `NDK_ROOT` на Android-цели;
+     - `HOST_PROTOC_EXE` получает `.exe` на Windows-host независимо от `TARGET_OS`.
+   - `.gitattributes`: `*.sh.in text eol=lf`, чтобы генерируемый хелпер не получил CRLF и запускался в Git Bash.
+3. **Попытка 02** (`logs/stage-03/build-attempt-02.log`): все зависимости (включая OpenSSL, curl, TFLite, ONNX Runtime, llama.cpp) собраны; конфигурация `giga_edge` упала на `Could NOT find AudioFile`: в `CMAKE_FIND_ROOT_PATH` через `;` передавались POSIX-пути `/c/...`, которые CMake не находил. Исправлено нормализацией путей в `build_giga_edge.sh` (пункт выше).
+4. **Попытка 03** (`logs/stage-03/build-attempt-03.log`, `build-attempt-03.sh`): конфигурация и сборка прошли успешно: **`EXIT_CODE=0`**, собраны все 346 целей `giga_edge` (18 модулей preset). `downloads` не удалялись.
+
+### 3.3. Результат сборки
+
+- Команда: `./tools/scripts/build_giga_edge.sh --target-os android_arm64 --ndk-root "$ANDROID_NDK_HOME" --android-api 31 --preset offline_assistant --skip-tests --jobs 4`.
+- Каталог сборки: `C:\dev\giga-edge-workspace\giga-edge-sdk\build_android_arm64`.
+- `find build_android_arm64 -type f \( -name '*.a' -o -name '*.so' \) | sort` → 365 файлов (`logs/stage-03/artifacts-all.txt`).
+- Проверка `llvm-readelf.exe -h` каждого файла (`logs/stage-03/arch-check.txt`):
+  - **360 файлов сборки — `AArch64`, `ELF64`**: 358 статических `.a` и 2 копии `libarchive.so` (`Type: DYN (Shared object file)`);
+  - 5 файлов — dummy-архивы из исходников `downloads/tensorflow/tensorflow/lite/ios/testdata/.../input.a` (не артефакты сборки, ELF-заголовка нет);
+  - Windows x64/иных архитектур среди собранных библиотек нет.
+- Канонические артефакты (193 файла, ~1729.5 МБ, `logs/stage-03/manifest.md` и `manifest.csv`):
+  - `install/lib` — 152 файла внешних зависимостей: 88 `libabsl_*`, 30 `libruy_*`, 10 `libonnxruntime_*`, 7 TFLite-семейства (`libtensorflow-lite`, `libfarmhash`, `libfft2d_*`, `libeight_bit_int_gemm`, `libcpuinfo`, `libflatbuffers`), 4 `llama.cpp` (`libllama`, `libggml`, `libggml-base`, `libggml-cpu`), 2 OpenSSL (`libssl`, `libcrypto`), 2 ONNX (`libonnx`, `libonnx_proto`), 2 protobuf (`libprotobuf`, `libprotobuf-lite`), по одному `libarchive.a`, `libarchive.so`, `libcurl.a`, `libjsoncpp.a`, `libkissfft.a`, `libre2.a`, `libyaml-cpp.a`;
+  - `giga_edge/giga_edge` — 41 статическая библиотека SDK: 22 базовые `*_lib.a`, 18 модулей/contrib (`17 модулей preset + libasr_features.a`), 1 `libnodes_registration.a`.
+- `libarchive.so`: `ELF64 DYN`, `SONAME libarchive.so`, `NEEDED` только системные Android-библиотеки (`libz`, `libm`, `libdl`, `libc`).
+- `libgiga_edge_runtime.so` в этом прогоне **не собирался**: в команде этапа 3 `COMPILE_SHARED_RUNTIME=OFF` (опция включается отдельно через `--giga-edge-args -DCOMPILE_SHARED_RUNTIME=ON` на этапе сборки runtime/JNI). Все `.a` предназначены для статической линковки в runtime; в APK потребуются `libgiga_edge_runtime.so`, JNI-обёртка, `libc++_shared.so` из NDK и `libarchive.so` (если runtime линкуется с ней). Заголовочные `eigen` и `AudioFile` — header-only, в manifest `.a/.so` не входят.
+- Полный manifest по каждому файлу (путь, тип, архитектура, размер, группа, назначение, включать ли в APK): `logs/stage-03/manifest.md`, `logs/stage-03/manifest.csv` (генератор `logs/stage-03/make-manifest.ps1`).
+- Доказательства: `logs/stage-03/sdk-commit.txt`, `sdk-windows-host.patch`, `artifacts-all.txt`, `arch-check.txt`, `manifest.{md,csv}`, `build-attempt-01..03.log`.
+
+### Критерий завершения этапа 3
+
+- SDK собран для `android_arm64` (`EXIT_CODE=0`), найденные библиотеки перечислены в manifest, архитектура `AArch64` подтверждена через `llvm-readelf` для всех 360 файлов сборки. APK не создавался. **Критерий выполнен.**
+
+### Следующий шаг
+
+- Этап 4: создать минимальный каркас Android-приложения (без Giga Edge и сети), установить и запустить на POCO M4 Pro 4G; предварительно подтвердить RSA-отпечаток на телефоне (сейчас `adb devices` показывает `unauthorized`).
