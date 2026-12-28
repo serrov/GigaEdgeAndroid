@@ -1,0 +1,508 @@
+// Stage 6 JNI bridge between the Android app and the local Giga Edge SDK.
+//
+// The Kotlin side owns AudioRecord/AudioTrack. This file owns the graph runtimes:
+//   * core + spotter + offline_assistant + asr + eou + tts (no LLM, no MCP, no HTTP);
+//   * PCM16 16 kHz chunks are converted to float and pushed as one 50 ms tick;
+//   * the recognized text and the session reply are exposed as polled events;
+//   * TTS audio (SynthesizedAudio) is converted to PCM16 and exposed as polled chunks.
+
+#include <jni.h>
+
+#include <android/log.h>
+
+#include "giga_edge/lib/data_reader/file_path.h"
+#include "giga_edge/lib/runtime/runtime.h"
+#include "giga_edge/lib/runtime_manager/runtime_manager.h"
+#include "giga_edge/modules/assistant_core/contracts/session.h"
+#include "giga_edge/modules/tts/synthesized_audio.h"
+#include "giga_edge/nodes/registration.h"
+
+#include <json/json.h>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr char kLogTag[] = "GigaEdgeNative";
+constexpr int kSampleRateHz = 16000;
+constexpr int kChunkSamples = kSampleRateHz * 50 / 1000; // 800 samples = 50 ms = one graph tick
+constexpr std::size_t kMaxQueuedEvents = 256;
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kLogTag, __VA_ARGS__)
+
+using namespace giga_edge;
+
+// `giga_edge::ReadPart` lives in the model_layout library, which is not part of the
+// shared runtime (only the demo links it). The single-part logic is small and stable,
+// so it is reproduced here to avoid depending on that internal library.
+Json::Value ReadJson(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  if (!file) {
+    throw std::runtime_error("no metadata: " + Utf8Path(path));
+  }
+  if (std::filesystem::file_size(path) > 65536) {
+    throw std::runtime_error("model metadata is too large: " + Utf8Path(path));
+  }
+  Json::CharReaderBuilder builder;
+  builder["rejectDupKeys"] = true;
+  builder["failIfExtra"] = true;
+  std::string errors;
+  Json::Value root;
+  if (!Json::parseFromStream(builder, file, &root, &errors) || !root.isObject()) {
+    throw std::runtime_error("bad " + Utf8Path(path) + ": " + errors);
+  }
+  return root;
+}
+
+RuntimePart ReadPartMeta(const std::filesystem::path& dir, const std::string& id) {
+  if (!std::filesystem::is_directory(dir)) {
+    throw std::runtime_error("no part directory: " + Utf8Path(dir));
+  }
+  const auto meta = dir / "meta.json";
+  const auto root = ReadJson(meta);
+  const auto& versions = root["versions"];
+  if (!versions.isObject()) {
+    throw std::runtime_error("bad " + Utf8Path(meta) + ": 'versions' is not an object");
+  }
+  std::unordered_map<std::string, SubmodelVersion> parsed_versions;
+  for (const auto& version : versions.getMemberNames()) {
+    if (!versions[version].isString()) {
+      throw std::runtime_error("bad " + Utf8Path(meta) + ": version '" + version + "' is not a config path");
+    }
+    parsed_versions.emplace(version, SubmodelVersion{versions[version].asString()});
+  }
+  if (parsed_versions.empty()) {
+    throw std::runtime_error("bad " + Utf8Path(meta) + ": no versions");
+  }
+
+  std::string data_path;
+  if (const auto model_dir = dir / "model"; std::filesystem::is_directory(model_dir)) {
+    data_path = Utf8Path(model_dir);
+  } else {
+    data_path = Utf8Path(dir / "model.tar");
+  }
+
+  RuntimePart part;
+  part.id = id;
+  part.data = ModelFileData{std::move(data_path)};
+  part.versions = std::move(parsed_versions);
+  part.deferred = true;
+  return part;
+}
+
+struct UiEvent {
+  std::string kind;
+  std::string text;
+};
+
+struct TtsChunk {
+  std::vector<int16_t> pcm;
+  int sample_rate = 0;
+};
+
+std::mutex g_error_mutex;
+std::string g_last_error;
+
+void SetLastError(const std::string& message) {
+  std::lock_guard<std::mutex> lock(g_error_mutex);
+  g_last_error = message;
+}
+
+class Engine {
+public:
+  Engine() = default;
+  Engine(const Engine&) = delete;
+  Engine& operator=(const Engine&) = delete;
+
+  ~Engine() { Destroy(); }
+
+  // Loads the model and subscribes to the graph outputs. Throws std::exception on a setup error.
+  void Create(const std::string& model_dir) {
+    EnsureNodesRegistered();
+
+    const std::filesystem::path root(model_dir);
+    if (!std::filesystem::is_directory(root)) {
+      throw std::runtime_error("model directory is not accessible: " + root.string());
+    }
+
+    const auto core_dir = root / "core";
+    if (!std::filesystem::is_directory(core_dir)) {
+      throw std::runtime_error("core part is missing in the model directory");
+    }
+
+    RuntimePart core;
+    core.id = "core";
+    core.data = ModelFileData{Utf8Path(core_dir)};
+    // Stage 6 core config is the demo config without the unused MCP environment block.
+    std::string core_config = "config.stage6.yaml";
+    if (!std::filesystem::exists(core_dir / core_config)) {
+      LOGI("config.stage6.yaml is missing, falling back to config.yaml");
+      core_config = "config.yaml";
+    }
+    core.versions.emplace("core", SubmodelVersion{core_config});
+
+    std::vector<RuntimePart> parts;
+    const char* const part_ids[] = {"spotter", "offline_assistant", "asr", "eou", "tts"};
+    bool has_tts = false;
+    for (const char* part_id : part_ids) {
+      const auto part_dir = root / part_id;
+      if (!std::filesystem::is_directory(part_dir)) {
+        LOGI("part %s is missing and is skipped", part_id);
+        continue;
+      }
+      if (std::string(part_id) == "tts") {
+        has_tts = true;
+      }
+      parts.push_back(ReadPartMeta(part_dir, part_id));
+      LOGI("part %s registered", part_id);
+    }
+
+    std::unordered_set<std::string> features = {"offline_assistant"};
+    if (has_tts) {
+      features.insert("tts");
+    }
+
+    manager_ = std::make_unique<RuntimeManager>(core, parts, EnvironmentsMap{}, features);
+    const UpdateAction action = manager_->InitialUpdateState();
+    for (const auto& version : action.inactive_versions) {
+      LOGI("version is inactive: %s", version.c_str());
+      if (version == "asr" || version == "eou" || version == "tts") {
+        throw std::runtime_error("required model version failed to load: " + version);
+      }
+    }
+
+    runtime_ = manager_->Model();
+    if (!runtime_) {
+      throw std::runtime_error("runtime was not created");
+    }
+
+    const std::unordered_set<std::string> fed = {
+      "audio", "debug_text", "manual_activation", "cancel_session", "dialogue_reset"};
+    const auto& inputs = runtime_->InputNames();
+    if (std::unordered_set<std::string>(inputs.begin(), inputs.end()) != fed) {
+      throw std::runtime_error("core inputs do not match the Stage 6 tick contract");
+    }
+
+    runtime_->Subscribe<std::string>(
+      {}, "user_query_text", [this](const std::string& text, const std::any&) {
+        if (!text.empty()) {
+          PushEvent("query", text);
+        }
+      }
+    );
+    runtime_->Subscribe<AssistantSessionEvents>(
+      {}, "assistant_session", [this](const AssistantSessionEvents& events, const std::any&) {
+        for (const auto& event : events) {
+          if (event.kind == AssistantSessionEvent::Kind::STARTED) {
+            PushEvent("wake", event.manual ? "manual" : "word");
+          } else {
+            PushEvent("reply", event.text);
+          }
+        }
+      }
+    );
+    if (has_tts) {
+      runtime_->Subscribe<SynthesizedAudio>(
+        {}, "tts_audio", [this](const SynthesizedAudio& audio, const std::any&) {
+          if (audio.samples.empty()) {
+            return;
+          }
+          TtsChunk chunk;
+          chunk.sample_rate = audio.sample_rate;
+          chunk.pcm.reserve(audio.samples.size());
+          for (const float sample : audio.samples) {
+            const float clamped = std::clamp(sample, -1.0F, 1.0F);
+            chunk.pcm.push_back(static_cast<int16_t>(clamped * 32767.0F));
+          }
+          PushTts(std::move(chunk));
+        }
+      );
+    }
+
+    LOGI("model is ready: parts registered, tts=%d", has_tts ? 1 : 0);
+  }
+
+  void Start() {
+    running_.store(true);
+    LOGI("engine started");
+  }
+
+  void Stop() {
+    running_.store(false);
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      tts_.clear();
+    }
+    queue_cv_.notify_all();
+    LOGI("engine stopped");
+  }
+
+  // Releases the graph before the Engine object is deleted. Runtime callbacks hold `this`,
+  // so the runtime and the manager are destroyed first.
+  void Destroy() {
+    Stop();
+    runtime_.reset();
+    manager_.reset();
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      events_.clear();
+      tts_.clear();
+    }
+  }
+
+  void PushAudio(const int16_t* data, std::size_t size) {
+    if (!running_.load()) {
+      return;
+    }
+    if (data == nullptr || size == 0) {
+      return;
+    }
+
+    // One tick must contain one 50 ms chunk. Excess samples are dropped, short chunks are zero-filled.
+    std::vector<float> samples(kChunkSamples, 0.0F);
+    const std::size_t count = std::min<std::size_t>(size, kChunkSamples);
+    for (std::size_t i = 0; i < count; ++i) {
+      samples[i] = static_cast<float>(data[i]) / 32768.0F;
+    }
+
+    std::lock_guard<std::mutex> lock(push_mutex_);
+    if (!running_.load() || !runtime_) {
+      return;
+    }
+    const int32_t chunk_id = ++chunk_id_;
+    try {
+      runtime_->Push<std::vector<float>>({}, "audio", std::move(samples), chunk_id);
+      runtime_->Push<std::string>({}, "debug_text", std::string{}, chunk_id);
+      runtime_->Push<bool>({}, "manual_activation", false, chunk_id);
+      runtime_->Push<bool>({}, "cancel_session", false, chunk_id);
+      runtime_->Push<bool>({}, "dialogue_reset", false, chunk_id);
+    } catch (const std::exception& error) {
+      running_.store(false);
+      LOGE("tick failed: %s", error.what());
+      PushEvent("error", error.what());
+    }
+  }
+
+  bool PollEvent(UiEvent* event) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    if (events_.empty()) {
+      return false;
+    }
+    *event = std::move(events_.front());
+    events_.pop_front();
+    return true;
+  }
+
+  bool PollTts(std::vector<int16_t>* pcm, int* sample_rate, int timeout_ms) {
+    std::unique_lock<std::mutex> lock(queue_mutex_);
+    if (tts_.empty() && timeout_ms > 0) {
+      queue_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
+        return !tts_.empty() || !running_.load();
+      });
+    }
+    if (tts_.empty()) {
+      return false;
+    }
+    *pcm = std::move(tts_.front().pcm);
+    *sample_rate = tts_.front().sample_rate;
+    tts_.pop_front();
+    return true;
+  }
+
+  int LastTtsSampleRate() const { return last_tts_sample_rate_.load(); }
+
+private:
+  void PushEvent(const std::string& kind, const std::string& text) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    if (events_.size() >= kMaxQueuedEvents) {
+      events_.pop_front();
+    }
+    events_.push_back(UiEvent{kind, text});
+  }
+
+  void PushTts(TtsChunk chunk) {
+    if (chunk.sample_rate > 0) {
+      last_tts_sample_rate_.store(chunk.sample_rate);
+    }
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      tts_.push_back(std::move(chunk));
+    }
+    queue_cv_.notify_one();
+  }
+
+  std::unique_ptr<RuntimeManager> manager_;
+  std::shared_ptr<Runtime> runtime_;
+
+  std::atomic<bool> running_{false};
+  std::atomic<int> last_tts_sample_rate_{24000};
+
+  std::mutex push_mutex_;
+  int32_t chunk_id_ = 0;
+
+  std::mutex queue_mutex_;
+  std::condition_variable queue_cv_;
+  std::deque<UiEvent> events_;
+  std::deque<TtsChunk> tts_;
+};
+
+Engine* FromHandle(jlong handle) {
+  return reinterpret_cast<Engine*>(static_cast<intptr_t>(handle));
+}
+
+void ThrowJava(JNIEnv* env, const std::string& message) {
+  if (env->ExceptionCheck()) {
+    return;
+  }
+  jclass exception = env->FindClass("java/lang/IllegalStateException");
+  if (exception != nullptr) {
+    env->ThrowNew(exception, message.c_str());
+  }
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeCreate(JNIEnv* env, jobject /*thiz*/, jstring model_dir) {
+  if (model_dir == nullptr) {
+    SetLastError("model directory is not set");
+    return 0;
+  }
+  const char* chars = env->GetStringUTFChars(model_dir, nullptr);
+  if (chars == nullptr) {
+    SetLastError("model directory cannot be read");
+    return 0;
+  }
+  const std::string path(chars);
+  env->ReleaseStringUTFChars(model_dir, chars);
+
+  auto engine = std::make_unique<Engine>();
+  try {
+    engine->Create(path);
+  } catch (const std::exception& error) {
+    LOGE("model setup failed: %s", error.what());
+    SetLastError(error.what());
+    return 0;
+  } catch (...) {
+    SetLastError("unknown model setup error");
+    return 0;
+  }
+  SetLastError("");
+  return static_cast<jlong>(reinterpret_cast<intptr_t>(engine.release()));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeLastError(JNIEnv* env, jobject /*thiz*/) {
+  std::lock_guard<std::mutex> lock(g_error_mutex);
+  return env->NewStringUTF(g_last_error.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeStart(JNIEnv* env, jobject /*thiz*/, jlong handle) {
+  Engine* engine = FromHandle(handle);
+  if (engine == nullptr) {
+    return JNI_FALSE;
+  }
+  try {
+    engine->Start();
+    return JNI_TRUE;
+  } catch (const std::exception& error) {
+    SetLastError(error.what());
+    return JNI_FALSE;
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeStop(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+  if (Engine* engine = FromHandle(handle)) {
+    engine->Stop();
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeDestroy(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+  if (Engine* engine = FromHandle(handle)) {
+    delete engine;
+  }
+}
+
+JNIEXPORT void JNICALL Java_com_gigaedge_android_NativeEngine_nativePushAudio(
+  JNIEnv* env, jobject /*thiz*/, jlong handle, jshortArray pcm, jint length
+) {
+  Engine* engine = FromHandle(handle);
+  if (engine == nullptr || pcm == nullptr || length <= 0) {
+    return;
+  }
+  const jsize array_length = env->GetArrayLength(pcm);
+  const jsize count = std::min<jsize>(length, array_length);
+  std::vector<int16_t> samples(static_cast<std::size_t>(count));
+  env->GetShortArrayRegion(pcm, 0, count, reinterpret_cast<jshort*>(samples.data()));
+  engine->PushAudio(samples.data(), samples.size());
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_gigaedge_android_NativeEngine_nativePollEvent(JNIEnv* env, jobject /*thiz*/, jlong handle) {
+  Engine* engine = FromHandle(handle);
+  if (engine == nullptr) {
+    return nullptr;
+  }
+  UiEvent event;
+  if (!engine->PollEvent(&event)) {
+    return nullptr;
+  }
+  jclass string_class = env->FindClass("java/lang/String");
+  if (string_class == nullptr) {
+    return nullptr;
+  }
+  jobjectArray result = env->NewObjectArray(2, string_class, nullptr);
+  if (result == nullptr) {
+    return nullptr;
+  }
+  env->SetObjectArrayElement(result, 0, env->NewStringUTF(event.kind.c_str()));
+  env->SetObjectArrayElement(result, 1, env->NewStringUTF(event.text.c_str()));
+  return result;
+}
+
+JNIEXPORT jshortArray JNICALL Java_com_gigaedge_android_NativeEngine_nativePollTtsAudio(
+  JNIEnv* env, jobject /*thiz*/, jlong handle, jint timeout_ms
+) {
+  Engine* engine = FromHandle(handle);
+  if (engine == nullptr) {
+    return nullptr;
+  }
+  std::vector<int16_t> pcm;
+  int sample_rate = 0;
+  if (!engine->PollTts(&pcm, &sample_rate, timeout_ms)) {
+    return nullptr;
+  }
+  jshortArray result = env->NewShortArray(static_cast<jsize>(pcm.size()));
+  if (result == nullptr) {
+    return nullptr;
+  }
+  env->SetShortArrayRegion(result, 0, static_cast<jsize>(pcm.size()), reinterpret_cast<jshort*>(pcm.data()));
+  return result;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeGetTtsSampleRate(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+  Engine* engine = FromHandle(handle);
+  return engine == nullptr ? 0 : engine->LastTtsSampleRate();
+}
+
+} // extern "C"

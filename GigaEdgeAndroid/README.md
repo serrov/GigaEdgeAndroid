@@ -1,26 +1,46 @@
-# GigaEdgeAndroid — каркас и проверка аудио (этап 5)
+# GigaEdgeAndroid — локальный Giga Edge через JNI (этап 6)
 
-Android-приложение для POCO M4 Pro 4G. Сейчас это каркас и **локальная проверка аудио**: `AudioRecord` для микрофона и `AudioTrack` для динамика. Giga Edge, JNI, сеть, Home Assistant и MCP ещё не подключены.
+Android-приложение для POCO M4 Pro 4G: локальный голосовой движок Giga Edge.
+
+Работает без сети: приложение загружает модель `GigaEdge-Models` из app-private storage, слушает wake word **«Гига Ёж»**, распознаёт фразу через GigaAM v4, синтезирует ответ и проигрывает его через `AudioTrack`. Home Assistant, MCP, HTTP API и LLM на этом этапе **не подключены**.
 
 ## Что уже есть
 
-- `MainActivity` на Kotlin без AndroidX/Compose;
-- экран с кнопками **Start** / **Stop** и индикатором состояния **Idle / Running / Error**;
-- сохранение состояния каркаса в `onSaveInstanceState`: при повороте и пересоздании Activity состояние `Running`/`Idle` не теряется;
-- запрос `RECORD_AUDIO` во время работы с объяснением, зачем нужен микрофон;
-- `AudioRecord`: mono PCM16, предпочтительно 16 kHz, с проверкой `STATE_INITIALIZED` и кодов `read()`;
-- отображение уровня сигнала (0–100 по dBFS), RMS, пика и длительности записи;
-- `AudioTrack`: короткий тестовый тон 440 Гц, предпочтительно 24 kHz;
-- остановка записи и воспроизведения по кнопке, при уходе с экрана и при повороте/пересоздании Activity;
-- аудио **не сохраняется на диск** и не передаётся в сеть: сэмплы обрабатываются только в памяти для индикатора.
+- `MainActivity` на Kotlin без AndroidX/Compose и сторонних зависимостей;
+- JNI-мост к локальному SDK: `NativeEngine.kt` + `app/src/main/cpp/native_engine.cpp`;
+- `NativeRuntimeController.kt`: микрофон `AudioRecord` (16 кГц, моно, PCM16, чанки 50 мс = 800 сэмплов) → native tick; TTS → `AudioTrack` на частоте из `SynthesizedAudio` (24 кГц VITS);
+- загрузка частей `core`, `spotter`, `offline_assistant`, `asr`, `eou`, `tts` и фич `offline_assistant` + `tts` (без `function_calling`, без LLM);
+- UI: состояние движка, модель, wake word, уровень микрофона, распознанный текст, ответ, статус TTS;
+- корректный `stop`/`destroy`: при остановке освобождаются `AudioRecord` и `AudioTrack`, затем уничтожается native runtime; при уходе с экрана движок останавливается;
+- сохранена диагностика этапа 5 (запись/тон) — она доступна только при остановленном движке.
 
 Чего на этом этапе намеренно **нет**:
 
-- Giga Edge SDK, JNI и нативного кода;
-- ASR, wake word, TTS и LLM;
-- сети, Home Assistant, MCP;
-- фоновой записи и foreground service;
-- сторонних зависимостей, кроме Kotlin stdlib.
+- LLM и `function_calling` (ответ — локальный fallback-текст графа);
+- сети, Home Assistant, MCP, HTTP;
+- фоновой работы с микрофоном и foreground service.
+
+## Как устроено
+
+```text
+Kotlin (AudioRecord 16 kHz PCM16, 800 samples)
+        │  nativePushAudio(short[])
+        ▼
+native_engine.cpp  ──►  Runtime::Push
+        core: audio, debug_text, manual_activation, cancel_session, dialogue_reset
+        │
+        ▼
+giga_edge runtime: spotter → offline_assistant (asr + eou) → tts
+        │
+        ├─ user_query_text  ──► UI «Распознанная речь»
+        ├─ assistant_session ─► UI «Ответ ассистента»
+        └─ tts_audio (SynthesizedAudio) ──► nativePollTtsAudio() ──► Kotlin AudioTrack
+```
+
+- Native-часть владеет `RuntimeManager`/`Runtime` и подписками; Kotlin владеет только Android-аудио.
+- Никакие JNI-вызовы не делаются из native worker thread: события складываются в очередь и забираются Kotlin-потоком (`nativePollEvent`), TTS — тоже через очередь (`nativePollTtsAudio`).
+- `ReadPart` из `giga_edge::model_layout` не входит в shared runtime, поэтому загрузка одной части (`meta.json` + `model/` или `model.tar`) реализована в `native_engine.cpp` локально. Это позволяет пропустить отсутствующую часть `function_calling`, которую `ReadModelLayout` считает обязательной.
+- `core/config.stage6.yaml` — демо-конфиг ядра без блока `model_environments.mcp`. Если файла нет, используется `config.yaml`.
 
 ## Версии и окружение
 
@@ -28,13 +48,15 @@ Android-приложение для POCO M4 Pro 4G. Сейчас это карк
 |---|---|
 | Язык | Kotlin 2.0.21 |
 | Android Gradle Plugin | 8.7.3 |
-| Gradle wrapper | 8.10.2 (`gradle-8.10.2-bin.zip`) |
+| Gradle wrapper | 8.10.2 |
 | compileSdk / targetSdk | 34 |
 | minSdk | 31 |
 | ABI | только `arm64-v8a` |
 | JDK | 17 (Temurin 17.0.21.1+2) |
 | Android SDK | platform `android-34`, build-tools `34.0.0`, platform-tools |
-| NDK | пока не подключён (r29 понадобится на этапе 6) |
+| NDK | 29.0.14206865 (r29) |
+| CMake | 3.22.1 (Android SDK) |
+| STL | `c++_shared` |
 
 ## Структура
 
@@ -44,28 +66,71 @@ GigaEdgeAndroid/
 ├─ build.gradle.kts
 ├─ gradle.properties
 ├─ gradlew, gradlew.bat, gradle/wrapper/
+├─ model-overrides/core/config.stage6.yaml   # ядро без MCP-окружения
 └─ app/
-   ├─ build.gradle.kts
+   ├─ build.gradle.kts                       # CMake + копирование libgiga_edge_runtime.so
    └─ src/main/
-      ├─ AndroidManifest.xml
+      ├─ AndroidManifest.xml                 # только RECORD_AUDIO
+      ├─ cpp/
+      │  ├─ CMakeLists.txt                   # find_package(giga_edge_runtime)
+      │  └─ native_engine.cpp                # JNI + графы SDK
       ├─ java/com/gigaedge/android/
       │  ├─ MainActivity.kt
-      │  └─ AudioProbeController.kt
+      │  ├─ NativeEngine.kt
+      │  ├─ NativeRuntimeController.kt
+      │  └─ AudioProbeController.kt          # диагностика этапа 5
       └─ res/
          ├─ layout/activity_main.xml
          ├─ drawable/ (иконка, фон карточки, индикатор)
          └─ values/ (строки, цвета, тема)
 ```
 
-`local.properties` создаётся локально и не коммитится в Git:
+## Подготовка SDK runtime
 
-```properties
-sdk.dir=C\:\\Users\\user\\AppData\\Local\\Android\\Sdk
+Нужен установленный prebuilt runtime SDK (собран с `COMPILE_SHARED_RUNTIME=ON`). В рабочем дереве он уже лежит здесь:
+
+```text
+C:\dev\giga-edge-workspace\giga-edge-sdk\build_android_arm64\install
+├─ include/                     # публичные заголовки SDK + jsoncpp
+└─ lib/
+   ├─ libgiga_edge_runtime.so   # stripped
+   └─ cmake/giga_edge_runtime/
 ```
 
-## Сборка Debug APK
+Сборка runtime (кратко, из корня `giga-edge-sdk` в Git Bash из `vcvars64`):
 
-Из PowerShell:
+```bash
+./tools/scripts/build_giga_edge.sh --target-os android_arm64 \
+  --ndk-root "$ANDROID_NDK_HOME" --android-api 31 \
+  --preset stage6 --skip-tests \
+  --giga-edge-args -DCOMPILE_SHARED_RUNTIME=ON
+cmake --install build_android_arm64/giga_edge --prefix build_android_arm64/install
+```
+
+`--preset stage6` — локальный пресет `cmake/presets/stage6.cmake` (модули `assistant_core common events features model personalization spotter synthesis_text tts`; без LLM/MCP/web). Если дерево SDK лежит в другом месте, передайте Gradle-параметр `-PgigaEdgeInstallDir=<путь>\install`.
+
+## Модель на телефоне
+
+Модель **не входит в APK**. Скачайте `ai-sage/GigaEdge-Models` в `giga-edge-sdk/example/offline_assistant/model` и скопируйте нужные части в app-private storage:
+
+```powershell
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+$m = "C:\dev\giga-edge-workspace\giga-edge-sdk\example\offline_assistant\model"
+$dst = "/sdcard/Android/data/com.gigaedge.android/files/model"
+
+& $adb shell mkdir -p $dst
+foreach ($d in 'core','spotter','offline_assistant','asr','eou','tts') {
+  & $adb push "$m\$d" "$dst/"
+}
+& $adb push "$m\meta.json" "$dst/meta.json"
+
+# ядро без MCP: иначе граф попытается создать окружение type=mcp
+& $adb push "C:\dev\giga-edge-workspace\GigaEdgeAndroid\model-overrides\core\config.stage6.yaml" "$dst/core/config.stage6.yaml"
+```
+
+Итог: около 517 МиБ, 76 файлов (`.cache` каталога скачивания можно не копировать).
+
+## Сборка Debug APK
 
 ```powershell
 cd C:\dev\giga-edge-workspace\GigaEdgeAndroid
@@ -73,78 +138,85 @@ $env:JAVA_HOME = "$env:USERPROFILE\AppData\Local\Programs\Eclipse Adoptium\jdk-1
 .\gradlew.bat assembleDebug --console=plain
 ```
 
-Если Gradle wrapper и зависимости уже в локальном кэше, можно собирать без сети:
+Задача `syncGigaEdgeRuntime` копирует `libgiga_edge_runtime.so` из установленного SDK в `app/build/gigaedge-jniLibs/arm64-v8a`; `libc++_shared.so` и `libgigaedge_jni.so` упаковываются штатно.
 
-```powershell
-.\gradlew.bat --offline assembleDebug --console=plain
-```
-
-Фактический путь APK:
+APK:
 
 ```text
 C:\dev\giga-edge-workspace\GigaEdgeAndroid\app\build\outputs\apk\debug\app-debug.apk
 ```
 
+В APK должны быть три библиотеки:
+
+```text
+lib/arm64-v8a/libc++_shared.so
+lib/arm64-v8a/libgiga_edge_runtime.so
+lib/arm64-v8a/libgigaedge_jni.so
+```
+
 ## Установка и запуск на POCO
 
-На телефоне должны быть включены «Для разработчиков → Отладка по USB» и «Установка через USB» (Install via USB), а RSA-отпечаток компьютера — подтверждён. Для MIUI/HyperOS без «Установки через USB» `adb install` возвращает `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`. Телефон должен быть разблокирован.
+На телефоне включены «Отладка по USB» и «Установка через USB», телефон разблокирован.
 
 ```powershell
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 cd C:\dev\giga-edge-workspace\GigaEdgeAndroid
-
-& $adb devices
 & $adb install -r .\app\build\outputs\apk\debug\app-debug.apk
 & $adb shell am start -W -n com.gigaedge.android/.MainActivity
 ```
 
-Проверка, что приложение на переднем плане и не упало:
+Первый запуск после установки запросит `RECORD_AUDIO`: разрешите микрофон.
 
-```powershell
-& $adb shell dumpsys activity activities | Select-String topResumedActivity
-& $adb logcat -d -s AndroidRuntime:E
-```
+## Ручная проверка
 
-## Ручная проверка на POCO
-
-1. Запустить приложение — открывается экран **Giga Edge** с индикатором **Idle**.
-2. Проверить Start/Stop каркаса: **Start** → **Running**, **Stop** → **Idle**; поворот экрана сохраняет состояние каркаса.
-3. Пролистать вниз до блока **«Проверка аудио (без Giga Edge)»**.
-4. Нажать **Start Recording**.
-   - В окне «Доступ к микрофону» нажать **Продолжить**.
-   - В системном запросе разрешить микрофон (например, «При использовании приложения»).
-   - Ожидаемый результат: `Запись: 16000 Гц, mono, PCM16`; при разговоре меняются уровень, RMS/пик и секунды.
-5. Нажать **Stop Recording** — запись останавливается, `AudioRecord` освобождается; в logcat должно быть `AudioRecord released (wasRecording=true)`.
-6. Нажать **Play Test Tone** — из динамика должен прозвучать короткий сигнал 440 Гц; на экране появляется `Тестовый тон воспроизведён (24000 Гц)`.
-7. Проверить жизненный цикл: начать запись, уйти на рабочий стол или повернуть экран — запись должна остановиться и освободить микрофон. После возврата запись сама не возобновляется.
+1. Нажать **«Запустить»**. Загрузка модели занимает несколько секунд; дождитесь **«Слушает»** и `Модель: загружена`.
+2. Сказать **«Гига Ёж»**, затем короткую фразу, например «что ты умеешь?».
+3. Ожидаемо: `Услышано слово активации`, распознанный текст в блоке «Распознанная речь», ответ в блоке «Ответ ассистента» и звук из динамика (`Воспроизведение: 24000 Гц, моно, PCM16`).
+4. Нажать **«Остановить»**: состояние `Ожидает запуска`, `Модель: не загружена`, уровень `0/100`; микрофон и динамик освобождены.
+5. Повторить «Запустить» → «Остановить» — повторный старт не должен падать.
 
 Проверка по логам:
 
 ```powershell
-& $adb logcat -d -s GigaEdgeAudio:I
-& $adb logcat -d -s AndroidRuntime:E
+& $adb logcat -d -s GigaEdgeNative:I GigaEdgeRuntime:I AndroidRuntime:E
 ```
 
-В логах должны быть строки вида:
+Ожидаемые строки:
 
 ```text
-AudioRecord started: actualRate=16000 Hz, channels=mono, encoding=PCM16, ... fallback=false
-AudioRecord released (wasRecording=true)
-AudioTrack started: rate=24000 Hz, channels=mono, encoding=PCM16, durationMs=600, frequencyHz=440.0
-AudioTrack released (rate=24000)
+I/GigaEdgeNative: part spotter registered
+I/GigaEdgeNative: part offline_assistant registered
+I/GigaEdgeNative: part asr registered
+I/GigaEdgeNative: part eou registered
+I/GigaEdgeNative: part tts registered
+I/GigaEdgeNative: version is inactive: function_calling
+I/GigaEdgeNative: model is ready: parts registered, tts=1
+I/GigaEdgeRuntime: AudioRecord started: 16000 Hz, mono, PCM16
+I/GigaEdgeRuntime: AudioTrack started: 24000 Hz, mono, PCM16
+I/GigaEdgeRuntime: AudioTrack released
+I/GigaEdgeNative: engine stopped
+I/GigaEdgeRuntime: AudioRecord released
 ```
 
-Чтобы повторно проверить запрос разрешения, можно сбросить его (телефон должен быть разблокирован):
+## Диагностика аудио (этап 5)
 
-```powershell
-& $adb shell pm revoke com.gigaedge.android android.permission.RECORD_AUDIO
-```
+Ниже, в блоке «Диагностика звука», остались кнопки **«Начать запись»** и **«Проверить динамик»**. Они доступны только при остановленном движке, чтобы не удерживать два `AudioRecord` одновременно. Запись показывает уровень/RMS/пик/длительность и ничего не сохраняет на диск; тон — 440 Гц, 24 кГц.
 
-Проверено на POCO M4 Pro 4G (`2201117PG`, Android 13 / API 33, `arm64-v8a`): запись с микрофона определяется на 16 kHz, уровень и длительность отображаются, тестовый тон 440 Гц слышен, ресурсы освобождаются при остановке, уходе в фон и повороте, `FATAL EXCEPTION` в logcat нет. Подробности и логи — в `..\logs\stage-05\` и `..\PROGRESS.md`.
+## Проверено на POCO
+
+POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`:
+
+- модель загружается из `files/model` примерно за 6 с;
+- wake word «Гига Ёж» срабатывает, фраза «что ты умеешь?» распознана (UI);
+- ответ синтезирован и воспроизведён через `AudioTrack` 24 кГц;
+- Stop освобождает `AudioRecord`/`AudioTrack` и уничтожает runtime; повторный старт работает;
+- `FATAL EXCEPTION`/native crash в logcat нет; сетевых разрешений в APK нет.
+
+Подробности и логи: `..\logs\stage-06\` и `..\PROGRESS.md`.
 
 ## Ограничения этапа
 
-- Это не голосовой ассистент: Start/Stop управляют только локальным состоянием каркаса, микрофон и динамик проверяются отдельными кнопками.
-- Аудио не пишется в файл и не отправляется в сеть.
-- Фоновая работа с микрофоном не поддерживается и не проверялась; это отдельный этап.
-- Следующий шаг — этап 6: подключение Giga Edge через NDK/CMake и JNI.
+- Ответ — fallback-текст графа (`function_calling` отсутствует, LLM не подключён).
+- Нет Home Assistant, MCP, HTTP и внешних вызовов функций.
+- При уходе приложения в фон движок останавливается; фоновый режим не поддерживается.
+- Модель занимает около 517 МиБ в app-private storage и не входит в APK.

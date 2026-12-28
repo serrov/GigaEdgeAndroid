@@ -320,3 +320,76 @@
 ### Следующий шаг
 
 - Этап 6: скачать модели Giga Edge и подключить собранный SDK через Android NDK/CMake и JNI — загрузка `GigaEdge-Models`, wake word «Гига Ёж», ASR, TTS и воспроизведение TTS через `AudioTrack`, пока без Home Assistant/MCP и без сети.
+
+## Этап 6 — Локальный Giga Edge через JNI: wake word, ASR, TTS
+
+- **Дата:** 2026-12-28
+- **Статус:** выполнен ✅
+- **Проект:** `C:\dev\giga-edge-workspace\GigaEdgeAndroid`
+- **Устройство:** POCO M4 Pro 4G `2201117PG` (codename `fleur`), серийник `<serial>`, Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`, `adb` статус `device`
+
+### 6.1. Модель GigaEdge-Models
+
+- Скачано `ai-sage/GigaEdge-Models` в `giga-edge-sdk/example/offline_assistant/model`: 153 файла, 541 775 610 байт (включая `.cache` скачивания).
+- Используемые части (без `.cache`): 76 файлов, 541 752 167 байт — `core`, `spotter`, `offline_assistant`, `asr`, `eou`, `tts`.
+- На устройство скопировано в app-private storage `/sdcard/Android/data/com.gigaedge.android/files/model` — 517 МиБ, 76 файлов (`logs/stage-06/model-push.log`).
+- Модель в APK не входит. В `core` дополнительно положен `config.stage6.yaml` — демо-конфиг ядра без `model_environments.mcp` (иначе граф создаёт окружение `type=mcp`, которое на этапе 6 запрещено). Исходник: `GigaEdgeAndroid/model-overrides/core/config.stage6.yaml`.
+- `meta.json` модели перечисляет отсутствующую часть `function_calling` как обязательную, поэтому `ReadModelLayout` использовать нельзя: части загружаются по одной.
+
+### 6.2. Сборка SDK shared runtime
+
+- Добавлен локальный пресет `giga-edge-sdk/cmake/presets/stage6.cmake`: модули `assistant_core common events features model personalization spotter synthesis_text tts`; `TFLITE_ENABLED=ON`, `ONNXRUNTIME_ENABLED=ON`, `USE_VITS_BACKEND=ON`, `LLAMA_CPP_ENABLED=OFF` (без `llm`, `function_calling`, `mcp`, `mcp_http`, `web`, `web_transport_curl`).
+- Собрано `./tools/scripts/build_giga_edge.sh --target-os android_arm64 --ndk-root "$ANDROID_NDK_HOME" --android-api 31 --preset stage6 --skip-tests --giga-edge-args -DCOMPILE_SHARED_RUNTIME=ON` (лог `logs/stage-06/build-shared-runtime.log`).
+- `cmake --install build_android_arm64/giga_edge --prefix build_android_arm64/install` → заголовки, jsoncpp, CMake-пакет `giga_edge_runtime`, `libgiga_edge_runtime.so`.
+- Установленная библиотека stripped: **33 284 464 байт**; `DT_NEEDED`: `libm`, `libdl`, `liblog`, `libz`, `libc++_shared`, `libc`.
+- `libarchive.so`, curl/OpenSSL, llama.cpp и MCP-модули в runtime не входят.
+
+### 6.3. Реализация JNI и Android-аудио
+
+- `app/src/main/cpp/native_engine.cpp`:
+  - `EnsureNodesRegistered()`, затем ручная загрузка `RuntimePart` для `core`, `spotter`, `offline_assistant`, `asr`, `eou`, `tts`; фичи `{"offline_assistant", "tts"}`;
+  - `RuntimeManager` → `InitialUpdateState()` → `Runtime`; проверка, что входы ядра ровно `audio`, `debug_text`, `manual_activation`, `cancel_session`, `dialogue_reset`;
+  - подписки `user_query_text` (строка распознавания), `assistant_session` (старт сессии/ответ), `tts_audio` (`SynthesizedAudio` → PCM16);
+  - `nativePushAudio` конвертирует PCM16 → float, добивает/обрезает тик до 800 сэмплов и пушит все 5 входов с одним `external_data`; пуши выполняются только из mic-потока Kotlin;
+  - события и TTS-чанки складываются в потокобезопасные очереди; Kotlin забирает их методами `nativePollEvent`/`nativePollTtsAudio` (никаких JNI-callback из native worker thread);
+  - `nativeStop`/`nativeDestroy` останавливают очереди, освобождают `Runtime`/`RuntimeManager`; деструктор `Engine` также вызывает `Destroy()`.
+  - `ReadPart` из `giga_edge::model_layout` не экспортируется shared runtime, поэтому чтение одной части (`meta.json` + `model/` или `model.tar`) реализовано локально с jsoncpp; используется `Utf8Path`.
+- `NativeEngine.kt` — `System.loadLibrary("gigaedge_jni")` и external-методы.
+- `NativeRuntimeController.kt`:
+  - `AudioRecord` 16 кГц, моно, PCM16, 800 сэмплов (50 мс), `READ_BLOCKING`; отрицательные коды `read()` — ошибка;
+  - `AudioTrack` 24 кГц (частота из `nativeGetTtsSampleRate`), моно, PCM16, `MODE_STREAM`, `write(..., WRITE_BLOCKING)`; дорожка освобождается после паузы;
+  - Stop: `nativeStop` → join mic/tts/event-потоков → release `AudioRecord`/`AudioTrack` → `nativeDestroy`; при уходе с экрана `MainActivity.onStop()` движок останавливается.
+- UI: Start/Stop управляют native runtime; карточки «Модель», «Wake word», «Распознанная речь», «Ответ ассистента», «Синтез речи»; уровень микрофона. Диагностика этапа 5 (запись/тон) заблокирована, пока движок активен.
+- `app/build.gradle.kts`: NDK r29, CMake 3.22.1, `ANDROID_STL=c++_shared`, `find_package(giga_edge_runtime CONFIG REQUIRED)`; задача `syncGigaEdgeRuntime` копирует stripped `libgiga_edge_runtime.so` в `jniLibs`; `libc++_shared.so` и `libgigaedge_jni.so` упаковываются AGP.
+- Разрешения: только `RECORD_AUDIO`; `INTERNET` и других сетевых разрешений нет. Home Assistant, MCP, HTTP, LLM отсутствуют.
+
+### 6.4. Сборка APK
+
+- Команда: `.\gradlew.bat :app:assembleDebug` (лог `logs/stage-06/gradle-build.log`).
+- Первая попытка упала на линковке: `undefined symbol: giga_edge::ReadPart(...)` — `model_layout` не входит в shared runtime. Ошибка устранена локальной реализацией чтения части в JNI.
+- Итог: **`BUILD SUCCESSFUL`**, `EXIT_CODE=0`.
+- APK: размер **37 712 057 байт**, SHA-256 `29FF9EDA513C63FE2F0C8FAF539BF901D9D4086987BFFA4589059DDEA8796295`, versionCode 2 / versionName 0.2.0, `native-code: arm64-v8a`.
+- В APK: `libgiga_edge_runtime.so` (33 284 464), `libc++_shared.so` (1 374 336), `libgigaedge_jni.so` (529 184).
+- `aapt2 dump badging`: только `android.permission.RECORD_AUDIO`; сетевых разрешений нет.
+- `logs/stage-06/apk-info.txt`, `device-check.txt`.
+
+### 6.5. Установка и проверка на POCO
+
+- `adb install -r` → `Performing Streamed Install` → `Success`.
+- Модель выгружена в `files/model` (`adb push`), `config.stage6.yaml` — в `core/`.
+- Запуск: `am start -n com.gigaedge.android/.MainActivity`; Start/Stop и фразы произносились пользователем вручную (MIUI блокирует `adb shell input`).
+- **Загрузка модели:** при Start — `part spotter/offline_assistant/asr/eou/tts registered`, `version is inactive: function_calling`, `model is ready: parts registered, tts=1`, `engine started`; около 6 с.
+- **Wake word и ASR:** пользователь сказал «Гига Ёж» и «что ты умеешь?»; UI показал `Услышано слово активации`, распознанный текст `«что ты умеешь?»` (снято `uiautomator dump`).
+- **TTS:** `AudioTrack started: 24000 Hz, mono, PCM16`, затем `AudioTrack released`; ответ слышен из динамика. Ответ — fallback-текст графа (без LLM).
+- **Stop/destroy:** `engine stopped` → `AudioRecord released` → `engine stopped`; UI `Ожидает запуска`, `Модель: не загружена`, уровень `0/100`. Повторные Start/Stop выполнены дважды без сбоев.
+- **Падения:** `FATAL EXCEPTION`/`Fatal signal`/tombstone в logcat нет.
+- **Аудио после тестов:** `dumpsys audio` — запись остановлена, активных дорожек нет (`audio-state-after-tests.txt`).
+- **Доказательства:** `logs/stage-06/verify-summary.md`, `apk-info.txt`, `device-check.txt`, `audio-state-after-tests.txt`, `build-shared-runtime.sh/.log`, `model-push.log`, `gradle-build.log`, `logcat-run-01.log`, `logcat-run-02.log`, `ui-after-run.xml`, `ui-after-run-final.xml`, `ui-after-run-final-ids.txt`.
+
+### Критерий завершения этапа 6
+
+- На телефоне локально загружается voice-модель, срабатывает wake word «Гига Ёж», речь распознаётся и TTS воспроизводится через `AudioTrack`; stop/destroy освобождают аудиоресурсы и runtime; сеть, Home Assistant, MCP и LLM не используются. **Критерий выполнен.**
+
+### Следующий шаг
+
+- Этап 7: подключить локальную LLM (`GigaEdge-LLM`) для генерации ответов без MCP/tool calls — изучить prompt/chat template, конфигурацию `function_calling`, режим plain text dialogue; сохранить рабочие wake word, ASR и TTS.

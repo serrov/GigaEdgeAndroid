@@ -1,0 +1,506 @@
+package com.gigaedge.android
+
+import android.annotation.SuppressLint
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Управляет нативным runtime Giga Edge и Android-аудио (этап 6).
+ *
+ * Kotlin владеет AudioRecord/AudioTrack, нативная часть владеет графами SDK:
+ *   микрофон -> PCM16 16 кГц -> nativePushAudio (тик 50 мс);
+ *   nativePollTtsAudio -> PCM16 -> AudioTrack;
+ *   nativePollEvent -> распознанный текст / ответ / wake word.
+ *
+ * Остановка сначала освобождает микрофон и динамик, затем уничтожает native runtime.
+ */
+class NativeRuntimeController(private val listener: Listener) {
+
+    interface Listener {
+        fun onEngineLoading()
+        fun onEngineReady()
+        fun onEngineError(message: String)
+        fun onEngineStopped()
+        fun onWakeWord()
+        fun onTranscript(text: String)
+        fun onReply(text: String)
+        fun onTtsStarted(sampleRate: Int)
+        fun onTtsStopped()
+        fun onMicLevel(percent: Int)
+    }
+
+    private enum class State { IDLE, LOADING, RUNNING }
+
+    private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var state = State.IDLE
+
+    @Volatile
+    private var handle = 0L
+
+    @Volatile
+    private var running = false
+
+    private var cancelRequested = false
+
+    @Volatile
+    private var destroyed = false
+
+    @Volatile
+    private var activeRecord: AudioRecord? = null
+
+    @Volatile
+    private var activeTrack: AudioTrack? = null
+
+    private var micThread: Thread? = null
+    private var ttsThread: Thread? = null
+    private var eventThread: Thread? = null
+
+    val isActive: Boolean
+        get() = state != State.IDLE
+
+    val isLoading: Boolean
+        get() = state == State.LOADING
+
+    fun start(modelDir: String) {
+        synchronized(lock) {
+            if (state != State.IDLE) return
+            state = State.LOADING
+            cancelRequested = false
+        }
+        listener.onEngineLoading()
+
+        Thread({ loadAndRun(modelDir) }, "GigaEdgeEngineLoad").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stop() {
+        val currentHandle: Long
+        val currentState: State
+        synchronized(lock) {
+            cancelRequested = true
+            running = false
+            currentHandle = handle
+            handle = 0L
+            currentState = state
+            if (currentState == State.RUNNING) {
+                state = State.IDLE
+            }
+        }
+
+        // Loading owns the handle until it publishes it; it will destroy the runtime itself.
+        if (currentState == State.LOADING) return
+        if (currentHandle == 0L) return
+
+        try {
+            NativeEngine.nativeStop(currentHandle)
+        } catch (error: Exception) {
+            Log.w(TAG, "nativeStop failed: ${error.message}")
+        }
+        joinThread(micThread)
+        joinThread(ttsThread)
+        joinThread(eventThread)
+        micThread = null
+        ttsThread = null
+        eventThread = null
+        releaseAudio()
+        try {
+            NativeEngine.nativeDestroy(currentHandle)
+        } catch (error: Exception) {
+            Log.w(TAG, "nativeDestroy failed: ${error.message}")
+        }
+        state = State.IDLE
+        post { listener.onEngineStopped() }
+    }
+
+    fun destroy() {
+        destroyed = true
+        stop()
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun loadAndRun(modelDir: String) {
+        val createdHandle = try {
+            NativeEngine.nativeCreate(modelDir)
+        } catch (error: Throwable) {
+            Log.e(TAG, "nativeCreate threw", error)
+            0L
+        }
+
+        if (createdHandle == 0L) {
+            val message = runCatching { NativeEngine.nativeLastError() }
+                .getOrNull()
+                .orEmpty()
+                .ifBlank { "nativeCreate failed" }
+            synchronized(lock) { state = State.IDLE }
+            post { listener.onEngineError(message) }
+            return
+        }
+
+        val accepted = synchronized(lock) {
+            if (state == State.LOADING && !cancelRequested) {
+                handle = createdHandle
+                state = State.RUNNING
+                true
+            } else {
+                false
+            }
+        }
+        if (!accepted) {
+            NativeEngine.nativeDestroy(createdHandle)
+            synchronized(lock) { state = State.IDLE }
+            post { listener.onEngineStopped() }
+            return
+        }
+
+        val started = try {
+            NativeEngine.nativeStart(createdHandle)
+        } catch (error: Throwable) {
+            Log.e(TAG, "nativeStart threw", error)
+            false
+        }
+        if (!started) {
+            val message = runCatching { NativeEngine.nativeLastError() }
+                .getOrNull()
+                .orEmpty()
+                .ifBlank { "nativeStart failed" }
+            synchronized(lock) {
+                handle = 0L
+                state = State.IDLE
+            }
+            NativeEngine.nativeDestroy(createdHandle)
+            post { listener.onEngineError(message) }
+            return
+        }
+
+        running = true
+        post { listener.onEngineReady() }
+
+        eventThread = Thread({ eventLoop(createdHandle) }, "GigaEdgeEvents").apply {
+            isDaemon = true
+            start()
+        }
+        ttsThread = Thread({ ttsLoop(createdHandle) }, "GigaEdgeTts").apply {
+            isDaemon = true
+            start()
+        }
+        micThread = Thread({ micLoop(createdHandle) }, "GigaEdgeMic").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    @SuppressLint("MissingPermission") // RECORD_AUDIO проверяется в MainActivity до start().
+    private fun micLoop(engineHandle: Long) {
+        val record = openAudioRecord()
+        if (record == null) {
+            reportRuntimeError("не удалось инициализировать AudioRecord (16 кГц, моно, PCM16)")
+            return
+        }
+        activeRecord = record
+
+        try {
+            record.startRecording()
+            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                throw IllegalStateException("AudioRecord не перешёл в состояние записи")
+            }
+            Log.i(TAG, "AudioRecord started: 16000 Hz, mono, PCM16")
+
+            val chunk = ShortArray(CHUNK_SAMPLES)
+            var filled = 0
+            var lastLevelMs = 0L
+            var sumSquares = 0.0
+            var counted = 0
+
+            while (running && handle == engineHandle) {
+                val read = record.read(chunk, filled, chunk.size - filled, AudioRecord.READ_BLOCKING)
+                if (read < 0) {
+                    throw IllegalStateException("AudioRecord.read() вернул $read")
+                }
+                if (read == 0) continue
+
+                for (index in filled until filled + read) {
+                    val sample = chunk[index].toInt()
+                    sumSquares += sample.toDouble() * sample.toDouble()
+                }
+                counted += read
+                filled += read
+
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastLevelMs >= LEVEL_INTERVAL_MS) {
+                    lastLevelMs = now
+                    val rms = if (counted > 0) sqrt(sumSquares / counted) else 0.0
+                    val level = ((rms / 32768.0) * 400.0).roundToInt().coerceIn(0, 100)
+                    post { listener.onMicLevel(level) }
+                    sumSquares = 0.0
+                    counted = 0
+                }
+
+                if (filled == chunk.size) {
+                    NativeEngine.nativePushAudio(engineHandle, chunk, chunk.size)
+                    filled = 0
+                }
+            }
+        } catch (error: Exception) {
+            if (running) {
+                Log.e(TAG, "microphone loop failed", error)
+                reportRuntimeError(error.message ?: error.javaClass.simpleName)
+            }
+        } finally {
+            try {
+                record.stop()
+            } catch (_: IllegalStateException) {
+            }
+            try {
+                record.release()
+            } catch (error: Exception) {
+                Log.w(TAG, "AudioRecord.release failed: ${error.message}")
+            }
+            if (activeRecord === record) activeRecord = null
+            Log.i(TAG, "AudioRecord released")
+        }
+    }
+
+    private fun ttsLoop(engineHandle: Long) {
+        var track: AudioTrack? = null
+        var trackRate = 0
+        var lastDataAt = 0L
+
+        try {
+            while (running && handle == engineHandle) {
+                val pcm = NativeEngine.nativePollTtsAudio(engineHandle, TTS_POLL_TIMEOUT_MS)
+                if (pcm == null || pcm.isEmpty()) {
+                    if (track != null && SystemClock.elapsedRealtime() - lastDataAt > TTS_IDLE_RELEASE_MS) {
+                        releaseTrack(track)
+                        track = null
+                        trackRate = 0
+                        post { listener.onTtsStopped() }
+                    }
+                    continue
+                }
+
+                val rate = NativeEngine.nativeGetTtsSampleRate(engineHandle)
+                    .takeIf { it > 0 } ?: TTS_DEFAULT_RATE
+                if (track == null || rate != trackRate) {
+                    releaseTrack(track)
+                    track = createTrack(rate)
+                    trackRate = rate
+                    if (track == null) {
+                        throw IllegalStateException("не удалось инициализировать AudioTrack ($rate Гц, моно, PCM16)")
+                    }
+                    track.play()
+                    Log.i(TAG, "AudioTrack started: $rate Hz, mono, PCM16")
+                    post { listener.onTtsStarted(rate) }
+                }
+
+                lastDataAt = SystemClock.elapsedRealtime()
+                var offset = 0
+                while (offset < pcm.size && running && handle == engineHandle) {
+                    val written = track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_BLOCKING)
+                    if (written <= 0) {
+                        throw IllegalStateException("AudioTrack.write() вернул $written")
+                    }
+                    offset += written
+                }
+            }
+        } catch (error: Exception) {
+            if (running) {
+                Log.e(TAG, "TTS playback failed", error)
+                reportRuntimeError(error.message ?: error.javaClass.simpleName)
+            }
+        } finally {
+            releaseTrack(track)
+            if (track != null) post { listener.onTtsStopped() }
+        }
+    }
+
+    private fun eventLoop(engineHandle: Long) {
+        while (running && handle == engineHandle) {
+            val event = try {
+                NativeEngine.nativePollEvent(engineHandle)
+            } catch (error: Exception) {
+                Log.e(TAG, "nativePollEvent failed: ${error.message}")
+                null
+            }
+            if (event == null) {
+                try {
+                    Thread.sleep(EVENT_POLL_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+                continue
+            }
+
+            val kind = event.getOrNull(0).orEmpty()
+            val text = event.getOrNull(1).orEmpty()
+            post {
+                when (kind) {
+                    "wake" -> listener.onWakeWord()
+                    "query" -> listener.onTranscript(text)
+                    "reply" -> listener.onReply(text)
+                    "error" -> listener.onEngineError(text)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun reportRuntimeError(message: String) {
+        running = false
+        post { listener.onEngineError(message) }
+    }
+
+    private fun openAudioRecord(): AudioRecord? {
+        val minBuffer = AudioRecord.getMinBufferSize(
+            RECORD_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuffer <= 0) {
+            Log.e(TAG, "getMinBufferSize failed: $minBuffer")
+            return null
+        }
+        val bufferBytes = max(minBuffer, RECORD_RATE / 5 * 2)
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(RECORD_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .build()
+
+        return try {
+            val record = AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferBytes)
+                .build()
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                Log.e(TAG, "AudioRecord not initialized: state=${record.state}")
+                record.release()
+                null
+            } else {
+                if (record.sampleRate != RECORD_RATE) {
+                    Log.w(TAG, "AudioRecord actual rate is ${record.sampleRate}, expected $RECORD_RATE")
+                }
+                record
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "AudioRecord init failed", error)
+            null
+        }
+    }
+
+    private fun createTrack(sampleRate: Int): AudioTrack? {
+        val minBuffer = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuffer <= 0) {
+            Log.e(TAG, "AudioTrack.getMinBufferSize failed: $minBuffer")
+            return null
+        }
+        val bufferBytes = max(minBuffer, sampleRate / 5 * 2)
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(sampleRate)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+
+        return try {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(attributes)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                Log.e(TAG, "AudioTrack not initialized: state=${track.state}")
+                track.release()
+                null
+            } else {
+                activeTrack = track
+                track
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "AudioTrack init failed", error)
+            null
+        }
+    }
+
+    private fun releaseTrack(track: AudioTrack?) {
+        if (track == null) return
+        try {
+            track.stop()
+        } catch (_: IllegalStateException) {
+        }
+        try {
+            track.release()
+        } catch (error: Exception) {
+            Log.w(TAG, "AudioTrack.release failed: ${error.message}")
+        }
+        if (activeTrack === track) activeTrack = null
+        Log.i(TAG, "AudioTrack released")
+    }
+
+    private fun releaseAudio() {
+        activeRecord?.let { record ->
+            try {
+                record.release()
+            } catch (_: Exception) {
+            }
+        }
+        activeRecord = null
+        releaseTrack(activeTrack)
+    }
+
+    private fun joinThread(thread: Thread?) {
+        if (thread == null) return
+        try {
+            thread.join(THREAD_JOIN_TIMEOUT_MS)
+            if (thread.isAlive) {
+                thread.interrupt()
+                thread.join(THREAD_INTERRUPT_JOIN_TIMEOUT_MS)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    private fun post(block: () -> Unit) {
+        if (!destroyed) {
+            mainHandler.post(block)
+        }
+    }
+
+    companion object {
+        private const val TAG = "GigaEdgeRuntime"
+        private const val RECORD_RATE = 16_000
+        private const val CHUNK_SAMPLES = 800 // 50 мс
+        private const val TTS_DEFAULT_RATE = 24_000
+        private const val TTS_POLL_TIMEOUT_MS = 200
+        private const val TTS_IDLE_RELEASE_MS = 400L
+        private const val EVENT_POLL_INTERVAL_MS = 50L
+        private const val LEVEL_INTERVAL_MS = 100L
+        private const val THREAD_JOIN_TIMEOUT_MS = 1_500L
+        private const val THREAD_INTERRUPT_JOIN_TIMEOUT_MS = 500L
+    }
+}

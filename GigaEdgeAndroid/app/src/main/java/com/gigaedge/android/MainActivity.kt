@@ -14,26 +14,23 @@ import android.view.View
 import android.widget.Button
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.io.File
 import java.util.Locale
 
 /**
- * Android-shell этапа 4 + локальная проверка AudioRecord/AudioTrack этапа 5.
+ * Этап 6: локальный Giga Edge runtime через JNI.
  *
- * Start/Stop управляют только локальным состоянием каркаса. Микрофон и
- * динамик проверяются отдельными кнопками по нажатию пользователя: без
- * Giga Edge, JNI, сети, Home Assistant и MCP.
+ * Start загружает модель из app-private storage, запускает wake word/ASR/TTS.
+ * Stop освобождает микрофон и динамик и уничтожает runtime.
+ * Home Assistant, MCP и сеть не используются.
  */
 class MainActivity : Activity() {
 
     private enum class ShellState {
         IDLE,
+        LOADING,
         RUNNING,
-        ERROR;
-
-        companion object {
-            fun fromStored(value: String?): ShellState =
-                entries.firstOrNull { it.name == value } ?: ERROR
-        }
+        ERROR,
     }
 
     private lateinit var statusDot: View
@@ -41,6 +38,14 @@ class MainActivity : Activity() {
     private lateinit var errorText: TextView
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
+
+    private lateinit var modelText: TextView
+    private lateinit var wakeText: TextView
+    private lateinit var engineLevelBar: ProgressBar
+    private lateinit var engineLevelText: TextView
+    private lateinit var transcriptText: TextView
+    private lateinit var replyText: TextView
+    private lateinit var ttsText: TextView
 
     private lateinit var micStatusText: TextView
     private lateinit var audioLevelBar: ProgressBar
@@ -50,9 +55,15 @@ class MainActivity : Activity() {
     private lateinit var playToneButton: Button
 
     private lateinit var audioController: AudioProbeController
+    private lateinit var runtimeController: NativeRuntimeController
 
     private var state: ShellState = ShellState.IDLE
     private var errorMessage: String? = null
+
+    private val modelDir: String by lazy {
+        val root = getExternalFilesDir(null) ?: filesDir
+        File(root, "model").absolutePath
+    }
 
     private val audioListener = object : AudioProbeController.Listener {
         override fun onRecordingStarted(sampleRate: Int, usedFallbackRate: Boolean) {
@@ -64,7 +75,7 @@ class MainActivity : Activity() {
             )
             audioLevelBar.progress = 0
             audioMetricsText.setText(R.string.audio_metrics_idle)
-            updateAudioButtons()
+            updateControls()
         }
 
         override fun onRecordingProgress(
@@ -87,7 +98,7 @@ class MainActivity : Activity() {
         override fun onRecordingStopped() {
             micStatusText.setTextColor(getColor(R.color.on_surface))
             micStatusText.setText(R.string.mic_status_stopped)
-            updateAudioButtons()
+            updateControls()
         }
 
         override fun onRecordingError(message: String?) {
@@ -100,19 +111,19 @@ class MainActivity : Activity() {
         override fun onToneStarted(sampleRate: Int) {
             toneStatusText.setTextColor(getColor(R.color.on_surface))
             toneStatusText.text = getString(R.string.tone_status_playing, sampleRate)
-            updateAudioButtons()
+            updateControls()
         }
 
         override fun onToneCompleted(sampleRate: Int) {
             toneStatusText.setTextColor(getColor(R.color.on_surface))
             toneStatusText.text = getString(R.string.tone_status_done, sampleRate)
-            updateAudioButtons()
+            updateControls()
         }
 
         override fun onToneStopped() {
             toneStatusText.setTextColor(getColor(R.color.on_surface))
             toneStatusText.setText(R.string.tone_status_stopped)
-            updateAudioButtons()
+            updateControls()
         }
 
         override fun onToneError(message: String?) {
@@ -122,7 +133,77 @@ class MainActivity : Activity() {
             } else {
                 getString(R.string.tone_error_format, message)
             }
-            updateAudioButtons()
+            updateControls()
+        }
+    }
+
+    private val runtimeListener = object : NativeRuntimeController.Listener {
+        override fun onEngineLoading() {
+            state = ShellState.LOADING
+            errorMessage = null
+            modelText.setText(R.string.model_loading)
+            wakeText.setText(R.string.wake_waiting)
+            engineLevelBar.progress = 0
+            render()
+        }
+
+        override fun onEngineReady() {
+            state = ShellState.RUNNING
+            errorMessage = null
+            modelText.setText(R.string.model_ready)
+            wakeText.setText(R.string.wake_waiting)
+            ttsText.setText(R.string.tts_idle)
+            render()
+        }
+
+        override fun onEngineError(message: String) {
+            state = ShellState.ERROR
+            errorMessage = message
+            modelText.setText(R.string.model_error)
+            render()
+            runtimeController.stop()
+        }
+
+        override fun onEngineStopped() {
+            // An error keeps its state and message until the user presses Stop or Start again.
+            if (state != ShellState.ERROR) {
+                state = ShellState.IDLE
+                modelText.setText(R.string.model_idle)
+                wakeText.setText(R.string.wake_idle)
+                ttsText.setText(R.string.tts_idle)
+                engineLevelBar.progress = 0
+                engineLevelText.text = getString(R.string.mic_level_format, 0)
+            }
+            render()
+        }
+
+        override fun onWakeWord() {
+            wakeText.setText(R.string.wake_detected)
+        }
+
+        override fun onTranscript(text: String) {
+            transcriptText.text = getString(R.string.transcript_format, text)
+        }
+
+        override fun onReply(text: String) {
+            replyText.text = if (text.isBlank()) {
+                getString(R.string.reply_empty)
+            } else {
+                getString(R.string.reply_format, text)
+            }
+        }
+
+        override fun onTtsStarted(sampleRate: Int) {
+            ttsText.text = getString(R.string.tts_playing, sampleRate)
+        }
+
+        override fun onTtsStopped() {
+            ttsText.setText(R.string.tts_done)
+        }
+
+        override fun onMicLevel(percent: Int) {
+            engineLevelBar.progress = percent
+            engineLevelText.text = getString(R.string.mic_level_format, percent)
         }
     }
 
@@ -136,6 +217,14 @@ class MainActivity : Activity() {
         startButton = findViewById(R.id.startButton)
         stopButton = findViewById(R.id.stopButton)
 
+        modelText = findViewById(R.id.modelText)
+        wakeText = findViewById(R.id.wakeText)
+        engineLevelBar = findViewById(R.id.engineLevelBar)
+        engineLevelText = findViewById(R.id.engineLevelText)
+        transcriptText = findViewById(R.id.transcriptText)
+        replyText = findViewById(R.id.replyText)
+        ttsText = findViewById(R.id.ttsText)
+
         micStatusText = findViewById(R.id.micStatusText)
         audioLevelBar = findViewById(R.id.audioLevelBar)
         audioMetricsText = findViewById(R.id.audioMetricsText)
@@ -144,56 +233,66 @@ class MainActivity : Activity() {
         playToneButton = findViewById(R.id.playToneButton)
 
         audioController = AudioProbeController(audioListener)
+        runtimeController = NativeRuntimeController(runtimeListener)
 
         if (savedInstanceState != null) {
-            state = ShellState.fromStored(savedInstanceState.getString(STATE_KEY))
             errorMessage = savedInstanceState.getString(ERROR_KEY)
+            if (errorMessage != null) {
+                state = ShellState.ERROR
+            }
         }
 
-        startButton.setOnClickListener { transitionTo(ShellState.RUNNING) }
-        stopButton.setOnClickListener { transitionTo(ShellState.IDLE) }
+        startButton.setOnClickListener { onStartClick() }
+        stopButton.setOnClickListener { onStopClick() }
         recordButton.setOnClickListener { onRecordButtonClick() }
         playToneButton.setOnClickListener { onPlayToneClick() }
 
+        engineLevelText.text = getString(R.string.mic_level_format, 0)
         render()
-        updateAudioButtons()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString(STATE_KEY, state.name)
         outState.putString(ERROR_KEY, errorMessage)
         super.onSaveInstanceState(outState)
     }
 
     override fun onStop() {
+        runtimeController.stop()
         audioController.stopAll()
         super.onStop()
     }
 
     override fun onDestroy() {
+        runtimeController.destroy()
         audioController.shutdown()
         super.onDestroy()
     }
 
-    private fun transitionTo(target: ShellState) {
-        try {
-            state = target
-            errorMessage = null
-            render()
-        } catch (error: RuntimeException) {
-            state = ShellState.ERROR
-            errorMessage = error.message ?: error.javaClass.simpleName
-            renderErrorFallback()
+    private fun onStartClick() {
+        if (state == ShellState.LOADING || state == ShellState.RUNNING) return
+        if (audioController.isRecording || audioController.isTonePlaying) {
+            audioController.stopAll()
         }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            runtimeController.start(modelDir)
+            return
+        }
+        requestMicPermission(PendingAction.START_ENGINE)
+    }
+
+    private fun onStopClick() {
+        runtimeController.stop()
+        state = ShellState.IDLE
+        render()
     }
 
     private fun render() {
-        val isRunning = state == ShellState.RUNNING
         val isError = state == ShellState.ERROR
 
         statusText.setText(
             when (state) {
                 ShellState.IDLE -> R.string.state_idle
+                ShellState.LOADING -> R.string.state_loading
                 ShellState.RUNNING -> R.string.state_running
                 ShellState.ERROR -> R.string.state_error
             }
@@ -202,14 +301,12 @@ class MainActivity : Activity() {
             getColor(
                 when (state) {
                     ShellState.IDLE -> R.color.status_idle
+                    ShellState.LOADING -> R.color.status_running
                     ShellState.RUNNING -> R.color.status_running
                     ShellState.ERROR -> R.color.status_error
                 }
             )
         )
-
-        startButton.isEnabled = !isRunning && !isError
-        stopButton.isEnabled = isRunning || isError
 
         if (isError) {
             errorText.text = getString(R.string.error_detail, errorMessage ?: getString(R.string.error_unknown))
@@ -218,32 +315,45 @@ class MainActivity : Activity() {
             errorText.text = ""
             errorText.visibility = View.GONE
         }
+
+        updateControls()
     }
 
-    /** Последний безопасный рендер, если основной render() неожиданно завершился ошибкой. */
-    private fun renderErrorFallback() {
-        statusText.setText(R.string.state_error)
-        statusDot.backgroundTintList = ColorStateList.valueOf(getColor(R.color.status_error))
-        startButton.isEnabled = false
-        stopButton.isEnabled = true
-        errorText.text = getString(R.string.error_detail, errorMessage ?: getString(R.string.error_unknown))
-        errorText.visibility = View.VISIBLE
+    private fun updateControls() {
+        val engineActive = state == ShellState.LOADING || state == ShellState.RUNNING
+
+        startButton.isEnabled = state == ShellState.IDLE || state == ShellState.ERROR
+        stopButton.isEnabled = engineActive || state == ShellState.ERROR
+
+        val probeEnabled = state == ShellState.IDLE
+        recordButton.isEnabled = probeEnabled && !audioController.isTonePlaying
+        playToneButton.isEnabled = probeEnabled && !audioController.isRecording && !audioController.isTonePlaying
+        recordButton.text = getString(
+            if (audioController.isRecording) R.string.action_stop_recording
+            else R.string.action_start_recording
+        )
     }
 
     private fun onRecordButtonClick() {
+        if (state != ShellState.IDLE) return
         if (audioController.isRecording) {
             audioController.stopRecording()
         } else {
-            ensureMicPermissionAndStartRecording()
+            requestMicPermission(PendingAction.START_PROBE)
         }
     }
 
-    private fun ensureMicPermissionAndStartRecording() {
+    private enum class PendingAction { START_ENGINE, START_PROBE }
+
+    private var pendingAction: PendingAction? = null
+
+    private fun requestMicPermission(action: PendingAction) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            audioController.startRecording()
+            performPending(action)
             return
         }
 
+        pendingAction = action
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val requestedBefore = prefs.getBoolean(KEY_MIC_REQUESTED, false)
         val shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
@@ -265,6 +375,14 @@ class MainActivity : Activity() {
             }
             .setNegativeButton(R.string.mic_permission_cancel, null)
             .show()
+    }
+
+    private fun performPending(action: PendingAction) {
+        pendingAction = null
+        when (action) {
+            PendingAction.START_ENGINE -> runtimeController.start(modelDir)
+            PendingAction.START_PROBE -> audioController.startRecording()
+        }
     }
 
     private fun showMicPermissionSettingsDialog() {
@@ -297,15 +415,17 @@ class MainActivity : Activity() {
         val granted = grantResults.isNotEmpty() &&
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            audioController.startRecording()
+            pendingAction?.let { performPending(it) }
         } else {
+            pendingAction = null
             micStatusText.setTextColor(getColor(R.color.status_error))
             micStatusText.setText(R.string.mic_permission_denied)
-            updateAudioButtons()
+            updateControls()
         }
     }
 
     private fun onPlayToneClick() {
+        if (state != ShellState.IDLE) return
         if (audioController.isRecording || audioController.isTonePlaying) return
 
         toneStatusText.setTextColor(getColor(R.color.on_surface))
@@ -313,7 +433,7 @@ class MainActivity : Activity() {
         if (!audioController.playTestTone()) {
             toneStatusText.setText(R.string.tone_status_idle)
         }
-        updateAudioButtons()
+        updateControls()
     }
 
     private fun showMicError(message: String?) {
@@ -323,22 +443,10 @@ class MainActivity : Activity() {
         } else {
             getString(R.string.mic_error_format, message)
         }
-        updateAudioButtons()
-    }
-
-    private fun updateAudioButtons() {
-        val isRecording = audioController.isRecording
-        val isTonePlaying = audioController.isTonePlaying
-
-        recordButton.text = getString(
-            if (isRecording) R.string.action_stop_recording else R.string.action_start_recording
-        )
-        recordButton.isEnabled = !isTonePlaying
-        playToneButton.isEnabled = !isRecording && !isTonePlaying
+        updateControls()
     }
 
     companion object {
-        private const val STATE_KEY = "shell_state"
         private const val ERROR_KEY = "shell_error"
 
         private const val PREFS_NAME = "audio_probe_prefs"
