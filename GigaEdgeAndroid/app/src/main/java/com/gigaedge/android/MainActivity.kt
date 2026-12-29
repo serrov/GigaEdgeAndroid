@@ -15,20 +15,28 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ProgressBar
 import android.widget.TextView
 import java.util.Locale
 
 /**
- * Этап 8: управление foreground-сервисом AssistantService (тип microphone).
+ * Этап 9: управление foreground-сервисом AssistantService (тип microphone).
  *
  * Start запускает сервис из видимой Activity после разрешений RECORD_AUDIO и
  * POST_NOTIFICATIONS. Сервис владеет native runtime, микрофоном, TTS, WakeLock и
  * аудио-фокусом; Activity только связывается с ним и отображает состояние.
  * Stop из Activity или уведомления освобождает микрофон и уничтожает runtime.
- * Home Assistant, MCP и сеть не используются.
+ *
+ * Отдельная настройка «Test MCP (виртуальный дом)» по умолчанию выключена: тогда
+ * сеть не используется, работает локальный диалог этапа 7. Если пользователь явно
+ * включил её и указал http(s)-URL, сервис при запуске подключается к тестовому
+ * MCP virtual_house по LAN (без токена, Home Assistant не используется).
  */
 class MainActivity : Activity() {
 
@@ -53,6 +61,11 @@ class MainActivity : Activity() {
     private lateinit var transcriptText: TextView
     private lateinit var replyText: TextView
     private lateinit var ttsText: TextView
+
+    private lateinit var testMcpSwitch: CheckBox
+    private lateinit var testMcpUrlInput: EditText
+    private lateinit var testMcpStatusText: TextView
+    private var loadingTestMcpFields = false
 
     private lateinit var micStatusText: TextView
     private lateinit var audioLevelBar: ProgressBar
@@ -180,6 +193,11 @@ class MainActivity : Activity() {
         replyText = findViewById(R.id.replyText)
         ttsText = findViewById(R.id.ttsText)
 
+        testMcpSwitch = findViewById(R.id.testMcpSwitch)
+        testMcpUrlInput = findViewById(R.id.testMcpUrlInput)
+        testMcpStatusText = findViewById(R.id.testMcpStatusText)
+        setupTestMcpSettings()
+
         micStatusText = findViewById(R.id.micStatusText)
         audioLevelBar = findViewById(R.id.audioLevelBar)
         audioMetricsText = findViewById(R.id.audioMetricsText)
@@ -294,8 +312,56 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun setupTestMcpSettings() {
+        loadingTestMcpFields = true
+        testMcpSwitch.isChecked = TestMcpSettings.isEnabled(this)
+        val savedUrl = TestMcpSettings.url(this)
+        testMcpUrlInput.setText(savedUrl.ifEmpty { TestMcpSettings.DEFAULT_URL })
+        loadingTestMcpFields = false
+        testMcpSwitch.setOnCheckedChangeListener { _, _ -> saveTestMcpSettings() }
+        testMcpUrlInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { saveTestMcpSettings() }
+        })
+        updateTestMcpStatus()
+    }
+
+    private fun saveTestMcpSettings() {
+        if (loadingTestMcpFields) return
+        TestMcpSettings.save(this, testMcpSwitch.isChecked, testMcpUrlInput.text.toString())
+        updateTestMcpStatus()
+    }
+
+    private fun updateTestMcpStatus() {
+        val enabled = testMcpSwitch.isChecked
+        val url = testMcpUrlInput.text.toString().trim()
+        when {
+            !enabled -> {
+                testMcpStatusText.setText(R.string.test_mcp_status_off)
+                testMcpStatusText.setTextColor(getColor(R.color.on_surface_secondary))
+            }
+            !TestMcpSettings.isHttpUrl(url) -> {
+                testMcpStatusText.setText(R.string.test_mcp_status_bad_url)
+                testMcpStatusText.setTextColor(getColor(R.color.status_error))
+            }
+            else -> {
+                testMcpStatusText.text = getString(R.string.test_mcp_status_on, url)
+                testMcpStatusText.setTextColor(getColor(R.color.on_surface))
+            }
+        }
+    }
+
     private fun onStartClick() {
         if (state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED) return
+        saveTestMcpSettings()
+        if (testMcpSwitch.isChecked) {
+            val url = testMcpUrlInput.text.toString().trim()
+            if (!TestMcpSettings.isHttpUrl(url)) {
+                showLocalError(getString(R.string.test_mcp_error_url))
+                return
+            }
+        }
         if (audioController.isRecording || audioController.isTonePlaying) {
             audioController.stopAll()
         }
@@ -413,6 +479,11 @@ class MainActivity : Activity() {
 
         startButton.isEnabled = state == ShellState.IDLE || state == ShellState.ERROR
         stopButton.isEnabled = engineActive || state == ShellState.ERROR
+
+        // Настройки Test MCP применяются при следующем запуске движка; на ходу не меняются.
+        testMcpSwitch.isEnabled = !engineActive
+        testMcpUrlInput.isEnabled = !engineActive
+        updateTestMcpStatus()
 
         val probeEnabled = state == ShellState.IDLE
         recordButton.isEnabled = probeEnabled && !audioController.isTonePlaying

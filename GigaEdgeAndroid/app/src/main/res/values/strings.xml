@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Giga Edge</string>
-    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM без инструментов и синтез ответа. Этап 8: постоянное прослушивание в foreground-сервисе с типом microphone. Home Assistant, MCP и сеть не используются.</string>
+    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM и синтез ответа. Этап 9: постоянное прослушивание в foreground-сервисе с типом microphone и отдельная настройка Test MCP для виртуального дома по LAN — по умолчанию выключена. Home Assistant не подключён.</string>
     <string name="state_caption">Состояние движка</string>
     <string name="state_idle">Ожидает запуска</string>
     <string name="state_loading">Загрузка модели…</string>
@@ -58,6 +58,15 @@
     <string name="tts_playing">Воспроизведение: %1$d Гц, моно, PCM16</string>
     <string name="tts_done">Воспроизведение завершено</string>
     <string name="mic_level_format">Уровень микрофона: %1$d/100</string>
+
+    <string name="test_mcp_title">Test MCP (виртуальный дом)</string>
+    <string name="test_mcp_note">Отдельная настройка этапа 9: подключение к тестовому MCP-серверу virtual_house по LAN (ноутбук и телефон в одной Wi‑Fi сети). Токен не используется, Home Assistant не подключён. Пока переключатель выключен, сеть не используется и работает локальный диалог этапа 7.</string>
+    <string name="test_mcp_switch">Включить Test MCP (virtual_house)</string>
+    <string name="test_mcp_url_hint">http://192.168.1.50:8124/api/mcp/assist</string>
+    <string name="test_mcp_status_off">Выключено: локальный диалог без инструментов и без сети (этап 7).</string>
+    <string name="test_mcp_status_on">Включено: %1$s — подключение при запуске движка (без токена, только тестовый endpoint).</string>
+    <string name="test_mcp_status_bad_url">Включено, но URL некорректен: нужен http://IP:порт/путь, например http://192.168.1.50:8124/api/mcp/assist (без логина и токена).</string>
+    <string name="test_mcp_error_url">Некорректный Test MCP URL: укажите http://IP:порт/api/mcp/assist (без логина и токена) или выключите Test MCP.</string>
 
     <string name="audio_section_title">Диагностика звука</string>
     <string name="audio_section_note">Доступна только при остановленном движке. При запуске движка кнопки блокируются, чтобы не удерживать два AudioRecord одновременно.</string>

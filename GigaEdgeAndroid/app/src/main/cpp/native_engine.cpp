@@ -1,10 +1,14 @@
-// Stage 7 JNI bridge between the Android app and the local Giga Edge SDK.
+// Stage 9 JNI bridge between the Android app and the local Giga Edge SDK.
 //
 // The Kotlin side owns AudioRecord/AudioTrack. This file owns the graph runtimes:
 //   * core + spotter + offline_assistant + asr + eou + tts + function_calling (local LLM dialogue, llama.cpp);
-//   * no MCP, no Home Assistant, no HTTP transport (those modules are not linked into the shared runtime);
-//   * the function_calling part uses the Stage 7 override config (config.local_dialogue.yaml): a plain
-//     text request without scene/tools; any tool call emitted by the model is turned into an error and never runs;
+//   * default mode (test MCP URL empty): the Stage 7 local dialogue graph (config.local_dialogue.yaml), no scene,
+//     no tools, no MCP connection and no network I/O; any tool call emitted by the model is turned into an error;
+//   * Test MCP mode (Stage 9, explicit opt-in from the app): the upstream Home Assistant graph
+//     (function_calling/model/config.yaml + core/config.yaml with the `mcp` environment) connected over Streamable
+//     HTTP (mcp_http + web_transport_curl) to a user-provided test endpoint, normally the virtual_house
+//     `http://<LAN-IP>:8124/api/mcp/assist`. No token is sent, no Home Assistant is involved; tool names and compact
+//     results are logged, user speech and secrets are not;
 //   * PCM16 16 kHz chunks are converted to float and pushed as one 50 ms tick;
 //   * the recognized text and the session reply are exposed as polled events;
 //   * TTS audio (SynthesizedAudio) is converted to PCM16 and exposed as polled chunks.
@@ -17,13 +21,18 @@
 #include "giga_edge/lib/runtime/runtime.h"
 #include "giga_edge/lib/runtime_manager/runtime_manager.h"
 #include "giga_edge/modules/assistant_core/contracts/session.h"
+#include "giga_edge/modules/mcp/capability.h"
+#include "giga_edge/modules/mcp/connection.h"
+#include "giga_edge/modules/mcp_http/http_connection.h"
 #include "giga_edge/modules/tts/synthesized_audio.h"
+#include "giga_edge/modules/web_transport_curl/curl_web_transport.h"
 #include "giga_edge/nodes/registration.h"
 
 #include <json/json.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -33,6 +42,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -127,6 +137,181 @@ void SetLastError(const std::string& message) {
   g_last_error = message;
 }
 
+constexpr char kTestMcpServerId[] = "test_mcp";
+constexpr std::size_t kMcpConnectTimeoutMs = 8000;
+
+// One-line UTF-8-safe truncation for technical logs.
+std::string CompactText(const std::string& text, std::size_t max_bytes) {
+  std::string out;
+  out.reserve(std::min(text.size(), max_bytes) + 3);
+  for (const char c : text) {
+    out.push_back((c == '\n' || c == '\r' || c == '\t') ? ' ' : c);
+  }
+  if (out.size() <= max_bytes) {
+    return out;
+  }
+  std::size_t cut = max_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) {
+    --cut;
+  }
+  out.resize(cut);
+  out += "...";
+  return out;
+}
+
+// Log-safe endpoint: only scheme://host[:port], without userinfo, path or query (no secrets to logcat).
+std::string SafeEndpoint(const std::string& url) {
+  const auto scheme_end = url.find("://");
+  if (scheme_end == std::string::npos) {
+    return "?";
+  }
+  const std::string scheme = url.substr(0, scheme_end);
+  std::string rest = url.substr(scheme_end + 3);
+  const auto cut = rest.find_first_of("/?#");
+  if (cut != std::string::npos) {
+    rest.resize(cut);
+  }
+  const auto at = rest.rfind('@');
+  if (at != std::string::npos) {
+    rest = rest.substr(at + 1);
+  }
+  return scheme + "://" + rest;
+}
+
+std::string JsonLine(const Json::Value& value, std::size_t max_bytes) {
+  Json::FastWriter writer;
+  std::string text = writer.write(value);
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  return CompactText(text, max_bytes);
+}
+
+// MCP connection proxy for Stage 9: logs only technical data to logcat — method names, tool names,
+// tool arguments (device names / areas, never user speech), and compact truncated results.
+// The test virtual house needs no token, so no Authorization header exists or is logged.
+class LoggingConnection : public mcp::IConnection {
+public:
+  explicit LoggingConnection(mcp::ConnectionPtr inner)
+    : inner_(std::move(inner)) {}
+
+  mcp::Result<Json::Value> sendRequest(
+    const std::string& method, const Json::Value& params, std::string& out_request_id, uint32_t timeout_ms
+  ) override {
+    return sendRequestWithGate(method, params, out_request_id, timeout_ms, SendGate{});
+  }
+
+  mcp::Result<Json::Value> sendRequestWithGate(
+    const std::string& method,
+    const Json::Value& params,
+    std::string& out_request_id,
+    uint32_t timeout_ms,
+    const SendGate& gate
+  ) override {
+    if (method == "tools/call") {
+      const std::string tool = params.get("name", "").asString();
+      LOGI(
+        "MCP tool call: name=%s args=%s",
+        tool.c_str(),
+        JsonLine(params.get("arguments", Json::Value(Json::objectValue)), 200).c_str()
+      );
+    }
+    mcp::Result<Json::Value> result = inner_->sendRequestWithGate(method, params, out_request_id, timeout_ms, gate);
+    LogResult(method, params, result);
+    return result;
+  }
+
+  void sendNotification(const std::string& method, const Json::Value& params) override {
+    inner_->sendNotification(method, params);
+  }
+
+  void setNotificationHandler(NotificationHandler handler) override {
+    inner_->setNotificationHandler(std::move(handler));
+  }
+
+  void close() override { inner_->close(); }
+
+  bool isConnected() const override { return inner_->isConnected(); }
+
+  void abandonRequest(const std::string& request_id) override { inner_->abandonRequest(request_id); }
+
+  void setCloseHandler(CloseHandler handler) override { inner_->setCloseHandler(std::move(handler)); }
+
+private:
+  void LogResult(const std::string& method, const Json::Value& params, const mcp::Result<Json::Value>& result) {
+    if (!result.ok()) {
+      LOGE(
+        "MCP %s failed: code=%d message=%s",
+        method.c_str(),
+        static_cast<int>(result.error.code),
+        CompactText(result.error.message, 160).c_str()
+      );
+      return;
+    }
+    const Json::Value& value = result.value;
+    if (method == "initialize") {
+      LOGI(
+        "MCP initialize ok: server=%s version=%s protocol=%s",
+        value["serverInfo"].get("name", "?").asString().c_str(),
+        value["serverInfo"].get("version", "?").asString().c_str(),
+        value.get("protocolVersion", "?").asString().c_str()
+      );
+    } else if (method == "tools/list") {
+      const Json::Value& tools = value["tools"];
+      if (tools.isArray()) {
+        std::string names;
+        for (const auto& tool : tools) {
+          if (!names.empty()) {
+            names += ",";
+          }
+          names += tool.get("name", "?").asString();
+        }
+        LOGI(
+          "MCP tools/list ok: count=%u names=%s",
+          static_cast<unsigned>(tools.size()),
+          CompactText(names, 512).c_str()
+        );
+      } else {
+        LOGI("MCP tools/list ok: unexpected payload");
+      }
+    } else if (method == "tools/call") {
+      const std::string tool = params.get("name", "").asString();
+      std::string text;
+      const Json::Value& content = value["content"];
+      if (content.isArray()) {
+        for (const auto& item : content) {
+          if (item.get("type", "").asString() == "text") {
+            text += item.get("text", "").asString();
+          }
+        }
+      }
+      LOGI(
+        "MCP tool result: name=%s isError=%d text=%s",
+        tool.c_str(),
+        value.get("isError", false).asBool() ? 1 : 0,
+        CompactText(text, 300).c_str()
+      );
+    } else if (method == "resources/list") {
+      const Json::Value& resources = value["resources"];
+      LOGI(
+        "MCP resources/list ok: count=%u",
+        resources.isArray() ? static_cast<unsigned>(resources.size()) : 0U
+      );
+    } else if (method == "resources/read") {
+      const Json::Value& contents = value["contents"];
+      std::size_t bytes = 0;
+      if (contents.isArray() && !contents.empty()) {
+        bytes = contents[0].get("text", "").asString().size();
+      }
+      LOGI("MCP resource read: uri=%s bytes=%zu", params.get("uri", "").asString().c_str(), bytes);
+    } else if (method != "ping") {
+      LOGI("MCP %s ok", method.c_str());
+    }
+  }
+
+  mcp::ConnectionPtr inner_;
+};
+
 class Engine {
 public:
   Engine() = default;
@@ -136,8 +321,14 @@ public:
   ~Engine() { Destroy(); }
 
   // Loads the model and subscribes to the graph outputs. Throws std::exception on a setup error.
-  void Create(const std::string& model_dir) {
+  // test_mcp_url == "" is the Stage 7/8 local no-tools mode; otherwise the Stage 9 test MCP mode.
+  void Create(const std::string& model_dir, const std::string& test_mcp_url) {
     EnsureNodesRegistered();
+
+    const bool mcp_enabled = !test_mcp_url.empty();
+    if (mcp_enabled && !(test_mcp_url.rfind("http://", 0) == 0 || test_mcp_url.rfind("https://", 0) == 0)) {
+      throw std::runtime_error("Test MCP URL must start with http:// or https://");
+    }
 
     const std::filesystem::path root(model_dir);
     if (!std::filesystem::is_directory(root)) {
@@ -152,11 +343,20 @@ public:
     RuntimePart core;
     core.id = "core";
     core.data = ModelFileData{Utf8Path(core_dir)};
-    // Stage 6 core config is the demo config without the unused MCP environment block.
-    std::string core_config = "config.stage6.yaml";
-    if (!std::filesystem::exists(core_dir / core_config)) {
-      LOGI("config.stage6.yaml is missing, falling back to config.yaml");
+    std::string core_config;
+    if (mcp_enabled) {
+      // Stage 9: the demo core config with the `mcp` model environment (mcp / mcp_http modules).
       core_config = "config.yaml";
+      if (!std::filesystem::exists(core_dir / core_config)) {
+        throw std::runtime_error("Test MCP requires core/config.yaml in the model directory");
+      }
+    } else {
+      // Stage 6 core config is the demo config without the unused MCP environment block.
+      core_config = "config.stage6.yaml";
+      if (!std::filesystem::exists(core_dir / core_config)) {
+        LOGI("config.stage6.yaml is missing, falling back to config.yaml");
+        core_config = "config.yaml";
+      }
     }
     core.versions.emplace("core", SubmodelVersion{core_config});
 
@@ -181,17 +381,29 @@ public:
       }
       RuntimePart part = ReadPartMeta(part_dir, part_id);
       if (std::string(part_id) == "function_calling") {
-        // Stage 7 local no-tools dialogue override. The upstream config.yaml of the part is the Home Assistant /
-        // MCP function-calling graph and is intentionally not loaded (the mcp modules are not even built).
-        const auto override_config = part_dir / "model" / "config.local_dialogue.yaml";
-        if (!std::filesystem::exists(override_config)) {
-          throw std::runtime_error(
-            "function_calling override config is missing: function_calling/model/config.local_dialogue.yaml"
-          );
+        if (mcp_enabled) {
+          // Stage 9 Test MCP: the upstream Home Assistant function-calling graph (ha_* nodes + MCP tools).
+          // The part's meta.json already names config.yaml; it is set explicitly so the mode is unambiguous.
+          const auto ha_config = part_dir / "model" / "config.yaml";
+          if (!std::filesystem::exists(ha_config)) {
+            throw std::runtime_error("Test MCP requires function_calling/model/config.yaml in the model directory");
+          }
+          part.versions["function_calling"] = SubmodelVersion{"config.yaml"};
+          has_function_calling = true;
+          LOGI("part function_calling registered (Stage 9 Test MCP, config.yaml)");
+        } else {
+          // Stage 7 local no-tools dialogue override. The upstream config.yaml of the part is the Home Assistant /
+          // MCP function-calling graph and is not loaded without an explicit test MCP endpoint.
+          const auto override_config = part_dir / "model" / "config.local_dialogue.yaml";
+          if (!std::filesystem::exists(override_config)) {
+            throw std::runtime_error(
+              "function_calling override config is missing: function_calling/model/config.local_dialogue.yaml"
+            );
+          }
+          part.versions["function_calling"] = SubmodelVersion{"config.local_dialogue.yaml"};
+          has_function_calling = true;
+          LOGI("part function_calling registered (Stage 7 local dialogue, config.local_dialogue.yaml)");
         }
-        part.versions["function_calling"] = SubmodelVersion{"config.local_dialogue.yaml"};
-        has_function_calling = true;
-        LOGI("part function_calling registered (Stage 7 local dialogue, config.local_dialogue.yaml)");
       } else {
         LOGI("part %s registered", part_id);
       }
@@ -268,10 +480,63 @@ public:
       );
     }
 
+    if (mcp_enabled) {
+      ConnectTestMcp(test_mcp_url);
+    }
+
     LOGI(
-      "model is ready: parts registered, tts=%d, function_calling=%d (local dialogue, no MCP, no tools)",
+      "model is ready: parts registered, tts=%d, function_calling=%d (%s)",
       has_tts ? 1 : 0,
-      has_function_calling ? 1 : 0
+      has_function_calling ? 1 : 0,
+      mcp_enabled ? "Stage 9 test MCP connected, tools enabled, no Home Assistant"
+                  : "local dialogue, no MCP, no tools"
+    );
+  }
+
+  // Stage 9: connects the MCP capability to the explicitly configured test endpoint over Streamable HTTP.
+  // No Authorization header is sent: the virtual house takes any (or no) token. Any other server must be
+  // configured later in Stage 10 with its own token handling.
+  void ConnectTestMcp(const std::string& url) {
+    mcp_capability_ = mcp::CreateMcpCapability(*manager_);
+    manager_->RegisterCapability<mcp::IMCPCapability>(mcp_capability_);
+
+    web_transport_curl::CurlWebTransportOptions transport_options;
+    transport_options.timeout_ms = 12000;
+    transport_options.connect_timeout_ms = 4000;
+    transport_options.bypass_proxy = true;
+    mcp_transport_ = web_transport_curl::CreateCurlWebTransport(url, transport_options);
+    if (!mcp_transport_) {
+      throw std::runtime_error("web_transport_curl module is not built in this runtime");
+    }
+
+    mcp_http::HttpConnectionOptions options;
+    // No headers: virtual_house has no authentication. Never log headers here in later stages.
+    auto http = mcp_http::CreateHttpConnection(mcp_transport_, std::move(options));
+    if (!http) {
+      throw std::runtime_error("mcp_http module is not built in this runtime");
+    }
+    mcp_connection_ = std::make_shared<LoggingConnection>(std::move(http));
+    mcp_capability_->OnConnectionAdded(kTestMcpServerId, mcp_connection_);
+    mcp_server_added_ = true;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kMcpConnectTimeoutMs);
+    while (true) {
+      const auto ids = mcp_capability_->GetServerIds();
+      if (std::find(ids.begin(), ids.end(), kTestMcpServerId) != ids.end()) {
+        break;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        throw std::runtime_error(
+          "Test MCP server did not answer (check Wi-Fi LAN, LAN IP and Windows firewall TCP 8124): " +
+          SafeEndpoint(url)
+        );
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    LOGI(
+      "Test MCP connected: server=%s endpoint=%s (no token, test endpoint only)",
+      kTestMcpServerId,
+      SafeEndpoint(url).c_str()
     );
   }
 
@@ -291,9 +556,23 @@ public:
   }
 
   // Releases the graph before the Engine object is deleted. Runtime callbacks hold `this`,
-  // so the runtime and the manager are destroyed first.
+  // so the runtime and the manager are destroyed first. The MCP connection goes first (same order
+  // as the offline_assistant demo): close the connection, remove the server, shut the transport down.
   void Destroy() {
     Stop();
+    if (mcp_connection_) {
+      mcp_connection_->close();
+    }
+    if (mcp_server_added_ && mcp_capability_) {
+      mcp_capability_->OnConnectionRemoved(kTestMcpServerId);
+      mcp_server_added_ = false;
+    }
+    if (mcp_transport_) {
+      mcp_transport_->Shutdown();
+      mcp_transport_.reset();
+    }
+    mcp_connection_.reset();
+    mcp_capability_.reset();
     runtime_.reset();
     manager_.reset();
     {
@@ -386,6 +665,10 @@ private:
 
   std::unique_ptr<RuntimeManager> manager_;
   std::shared_ptr<Runtime> runtime_;
+  std::shared_ptr<mcp::IMCPCapability> mcp_capability_;
+  mcp::ConnectionPtr mcp_connection_;
+  std::shared_ptr<web_transport_curl::CurlWebTransport> mcp_transport_;
+  bool mcp_server_added_ = false;
 
   std::atomic<bool> running_{false};
   std::atomic<int> last_tts_sample_rate_{24000};
@@ -434,7 +717,9 @@ void ThrowJava(JNIEnv* env, const std::string& message) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL
-Java_com_gigaedge_android_NativeEngine_nativeCreate(JNIEnv* env, jobject /*thiz*/, jstring model_dir) {
+Java_com_gigaedge_android_NativeEngine_nativeCreate(
+  JNIEnv* env, jobject /*thiz*/, jstring model_dir, jstring test_mcp_url
+) {
   if (model_dir == nullptr) {
     SetLastError("model directory is not set");
     return 0;
@@ -447,9 +732,19 @@ Java_com_gigaedge_android_NativeEngine_nativeCreate(JNIEnv* env, jobject /*thiz*
   const std::string path(chars);
   env->ReleaseStringUTFChars(model_dir, chars);
 
+  // Stage 9: empty string means the local no-tools dialogue (no MCP, no network).
+  std::string mcp_url;
+  if (test_mcp_url != nullptr) {
+    const char* url_chars = env->GetStringUTFChars(test_mcp_url, nullptr);
+    if (url_chars != nullptr) {
+      mcp_url.assign(url_chars);
+      env->ReleaseStringUTFChars(test_mcp_url, url_chars);
+    }
+  }
+
   auto engine = std::make_unique<Engine>();
   try {
-    engine->Create(path);
+    engine->Create(path, mcp_url);
   } catch (const std::exception& error) {
     LOGE("model setup failed: %s", error.what());
     SetLastError(error.what());

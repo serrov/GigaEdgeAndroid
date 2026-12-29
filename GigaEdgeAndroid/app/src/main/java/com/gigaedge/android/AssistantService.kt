@@ -26,14 +26,17 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Этап 8: foreground-сервис с типом `microphone` для непрерывного прослушивания.
+ * Этап 9: foreground-сервис с типом `microphone` для непрерывного прослушивания.
  *
  * Запускается только из видимой MainActivity (после разрешения RECORD_AUDIO) через
  * startForegroundService(ACTION_START). Сразу после старта показывает постоянное
  * уведомление с действием «Остановить». Держит native Giga Edge runtime, AudioRecord
  * (16 кГц), AudioTrack (TTS), частичный WakeLock и аудио-фокус, пока идёт прослушивание.
  *
- * Сеть, MCP, Home Assistant и tool calls не используются.
+ * Режим движка определяется отдельной настройкой Test MCP (TestMcpSettings):
+ *   * выключена (по умолчанию) — локальный диалог этапа 7, без инструментов и без сети;
+ *   * включена пользователем — подключение к тестовому MCP virtual_house по LAN
+ *     (без токена, Home Assistant не используется).
  */
 class AssistantService : Service(), NativeRuntimeController.Listener {
 
@@ -199,6 +202,17 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             return
         }
 
+        // Этап 9: тестовый MCP подключается только если пользователь явно включил
+        // настройку Test MCP и указал корректный URL. Иначе — локальный диалог без сети.
+        val testMcpUrl = TestMcpSettings.enabledUrl(this)
+        if (testMcpUrl.isNotEmpty() && !TestMcpSettings.isHttpUrl(testMcpUrl)) {
+            releaseWakeLock()
+            abandonAudioFocus()
+            failEngine(getString(R.string.test_mcp_error_url))
+            return
+        }
+        Log.i(TAG, "engine start: test_mcp=${if (testMcpUrl.isEmpty()) "off" else "on"}")
+
         val runtime = NativeRuntimeController(this)
         val accepted = synchronized(engineLock) {
             if (stopping.get() || controller != null) {
@@ -214,7 +228,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             abandonAudioFocus()
             return
         }
-        runtime.start(modelDir())
+        runtime.start(modelDir(), testMcpUrl)
     }
 
     /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */

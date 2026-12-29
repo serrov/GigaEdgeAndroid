@@ -15,7 +15,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Управляет нативным runtime Giga Edge и Android-аудио (этап 8: работает внутри AssistantService).
+ * Управляет нативным runtime Giga Edge и Android-аудио (этап 9: работает внутри AssistantService).
+ *
+ * [start] принимает необязательный Test MCP URL (этап 9): пустая строка — локальный
+ * диалог этапа 7 без инструментов и сети; непустая — подключение к тестовому MCP
+ * (virtual_house) по LAN, только если пользователь явно включил его в настройке.
  *
  * Kotlin владеет AudioRecord/AudioTrack, нативная часть владеет графами SDK:
  *   микрофон -> PCM16 16 кГц -> nativePushAudio (тик 50 мс);
@@ -81,7 +85,7 @@ class NativeRuntimeController(private val listener: Listener) {
     val isLoading: Boolean
         get() = state == State.LOADING
 
-    fun start(modelDir: String) {
+    fun start(modelDir: String, testMcpUrl: String = "") {
         synchronized(lock) {
             if (state != State.IDLE) return
             state = State.LOADING
@@ -90,8 +94,13 @@ class NativeRuntimeController(private val listener: Listener) {
         // start() может вызываться из фонового потока сервиса: все колбэки listener
         // должны приходить только в главный поток.
         post { listener.onEngineLoading() }
+        Log.i(
+            TAG,
+            if (testMcpUrl.isNotEmpty()) "engine start: Stage 9 Test MCP enabled, no token"
+            else "engine start: local dialogue, no MCP, no network"
+        )
 
-        Thread({ loadAndRun(modelDir) }, "GigaEdgeEngineLoad").apply {
+        Thread({ loadAndRun(modelDir, testMcpUrl) }, "GigaEdgeEngineLoad").apply {
             isDaemon = true
             start()
         }
@@ -142,9 +151,9 @@ class NativeRuntimeController(private val listener: Listener) {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    private fun loadAndRun(modelDir: String) {
+    private fun loadAndRun(modelDir: String, testMcpUrl: String) {
         val createdHandle = try {
-            NativeEngine.nativeCreate(modelDir)
+            NativeEngine.nativeCreate(modelDir, testMcpUrl)
         } catch (error: Throwable) {
             Log.e(TAG, "nativeCreate threw", error)
             0L
