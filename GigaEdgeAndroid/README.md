@@ -9,7 +9,7 @@ Android-приложение для POCO M4 Pro 4G: локальный голо�
 Два взаимоисключающих MCP-режима включаются только явно пользователем:
 
 - **Test MCP (этап 9, необязательный)** — подключение по Streamable HTTP к тестовому серверу `virtual_house` (Python на ноутбуке в той же Wi‑Fi сети, без токена): чтение датчика и управление виртуальными лампами;
-- **Home Assistant (этап 10)** — подключение к настоящему Home Assistant MCP Server (`https://<host>/api/mcp/assist`, в тесте `https://ha.example.com/api/mcp/assist`) с Long-Lived Access Token; отдельный экран настроек с Connect/Disconnect, состояние подключения, списки tools и сущностей. Токен хранится зашифрованным ключом Android Keystore (AES-256-GCM), не пишется в логи и передаётся только в заголовке `Authorization: Bearer`; права в HA приложение не расширяет.
+- **Home Assistant (этап 10)** — подключение к настоящему Home Assistant MCP Server (`https://<host>/api/mcp/assist`, в примерах — placeholder `https://ha.example.com/api/mcp/assist`) с Long-Lived Access Token; отдельный экран настроек с Connect/Disconnect, состояние подключения, списки tools и сущностей. Токен хранится зашифрованным ключом Android Keystore (AES-256-GCM), не пишется в логи и передаётся только в заголовке `Authorization: Bearer`; права в HA приложение не расширяет.
 
 ## Что уже есть
 
@@ -32,7 +32,7 @@ Android-приложение для POCO M4 Pro 4G: локальный голо�
 - настройка **Test MCP (виртуальный дом)** в UI: CheckBox «Включить Test MCP (virtual_house)», поле URL и строка статуса; значения сохраняются в `SharedPreferences` (`test_mcp_prefs`) при изменении, поля блокируются пока движок активен, настройка применяется при следующем нажатии «Запустить»; при включённом Test MCP с некорректным URL Start блокируется с ошибкой; включение Test MCP автоматически выключает Home Assistant; логика в `TestMcpSettings.kt`;
 - **Home Assistant (этап 10):**
   - карточка «Home Assistant (MCP)» на главном экране со строкой состояния (выключен / включён — URL / нет токена / плохой URL) и кнопкой **«Настройки Home Assistant…»**;
-  - отдельный экран `HomeAssistantSettingsActivity` (`exported=false`, `FLAG_SECURE`): CheckBox **«Connect to Home Assistant»**, поле **MCP URL** (по умолчанию `https://ha.example.com/api/mcp/assist`), поле **Long-Lived Access Token** (`textPassword`, не показывается после сохранения, не восстанавливается системой), состояние токена, кнопки **«Сохранить»**, **«Отключить и удалить токен»**, «Назад»; живое состояние подключения, «Доступные tools (N): …» и «Сущности из context-snapshot (M): …» (обновляются раз в секунду);
+  - отдельный экран `HomeAssistantSettingsActivity` (`exported=false`, `FLAG_SECURE`): CheckBox **«Connect to Home Assistant»**, поле **MCP URL** (по умолчанию placeholder `https://ha.example.com/api/mcp/assist` — замените на адрес вашего HA), поле **Long-Lived Access Token** (`textPassword`, не показывается после сохранения, не восстанавливается системой), состояние токена, кнопки **«Сохранить»**, **«Отключить и удалить токен»**, «Назад»; живое состояние подключения, «Доступные tools (N): …» и «Сущности из context-snapshot (M): …» (обновляются раз в секунду);
   - `HomeAssistantSettings.kt`: `SharedPreferences` `ha_prefs` (`enabled=false` по умолчанию, `url`, `token_ct`, `token_iv`); токен шифруется AES-256-GCM неэкспортируемым ключом `AndroidKeyStore` (alias `gigaedge_ha_token_key_v1`), в prefs только Base64 IV и шифртекст;
   - `CaBundle.kt`: копирует `assets/cacert.pem` (Mozilla CA bundle curl.se от 2026-12-03, 189 475 байт) в `filesDir/cacert.pem`; путь передаётся в `curl` как `CURLOPT_CAINFO`, проверка сертификата включена;
   - переключение режимов: сохранение HA с включённым Connect автоматически выключает Test MCP; включение Test MCP выключает HA; сервис и native дополнительно отклоняют одновременное включение (`mcp_modes_conflict`); смена настроек останавливает работающий движок (`reason=integration_changed`), новые настройки применяются при следующем **«Запустить»**;
@@ -299,7 +299,7 @@ python house.py --host 0.0.0.0 --port 8124
 
 - **MCP endpoint:** `http://<LAN-IP-ноутбука>:8124/api/mcp/assist` — Streamable HTTP (JSON-ответы), диалект Home Assistant MCP Server: `initialize` → `virtual-house` / protocol `2025-11-25`, 13 tools (`homeassistant__GetLiveContext`, `intent__HassTurnOn/Off/SetPosition/StopMoving`, `light__HassLightSet`, `vacuum__*`, `climate__HassClimateSetTemperature`, `media_player__HassSetVolume/Mute/Unmute`, `script__good_morning`), ресурс `homeassistant://assist/context-snapshot`; токен не требуется.
 - **REST для страницы:** `/api/scene`, `/api/events`, `/api/devices/<id>`, `/api/chat`, `/api/report`, `/api/reset`, `/api/house`. 3D-страница (`web/`) требует сборки Node.js 20.19+/22.12+; Node на ноутбуке не установлен, поэтому `/` отдаёт 404 — на MCP это не влияет. `/api/devices` (коллекция) тоже 404, список устройств берётся из `/api/scene`.
-- **LAN IP и firewall:** `127.0.0.1` на телефоне — это сам телефон, поэтому в приложении указывается LAN-IP ноутбука (например, `192.168.1.50` в сети `HomeWiFi` или `192.168.1.50` в `OtherWiFi`). Один раз откройте входящий TCP 8124 в брандмауэре Windows (от имени администратора):
+- **LAN IP и firewall:** `127.0.0.1` на телефоне — это сам телефон, поэтому в приложении указывается LAN-IP ноутбука (в примерах — placeholder `192.168.1.50`; замените на LAN-IP вашего ноутбука). Один раз откройте входящий TCP 8124 в брандмауэре Windows (от имени администратора):
 
 ```powershell
 New-NetFirewallRule -DisplayName "GigaEdge virtual house MCP 8124" -Direction Inbound `
@@ -313,7 +313,7 @@ New-NetFirewallRule -DisplayName "GigaEdge virtual house MCP 8124" -Direction In
 В блоке **«Test MCP (виртуальный дом)»** (внизу экрана):
 
 - CheckBox **«Включить Test MCP (virtual_house)»** — по умолчанию снят; пока снят, работает локальный диалог этапа 7 без инструментов и без сети;
-- поле **Test MCP URL** — по умолчанию `http://192.168.1.50:8124/api/mcp/assist` (LAN-IP тестового ноутбука в сети `HomeWiFi`); при другой сети замените IP ноутбука. Допускается только `http://` или `https://` с хостом и путём, без логина/пароля в URL (`@` запрещён);
+- поле **Test MCP URL** — по умолчанию placeholder `http://192.168.1.50:8124/api/mcp/assist`; замените IP на LAN-IP ноутбука, на котором запущен `house.py`. Допускается только `http://` или `https://` с хостом и путём, без логина/пароля в URL (`@` запрещён);
 - строка статуса: «Выключено: локальный диалог без инструментов и без сети (этап 7).» / «Включено: <url> — подключение при запуске движка (без токена, только тестовый endpoint).» / предупреждение о некорректном URL;
 - значения сохраняются в `SharedPreferences` (`test_mcp_prefs`) сразу при изменении; пока движок запущен/загружается, поля заблокированы — новая настройка применяется при следующем нажатии **«Запустить»**. Если Test MCP включён, а URL некорректен, «Запустить» показывает ошибку и не стартует движок.
 
@@ -357,7 +357,7 @@ I/GigaEdgeNative: MCP tool result: name=intent__HassTurnOn isError=0 text={"spee
 - Home Assistant 2026.9+ (в тесте — **2026.12.3**) с включённой встроенной интеграцией **Model Context Protocol Server** (MCP Server).
 - Отдельный пользователь для ассистента с минимальными правами и его **Long-Lived Access Token** (Профиль → Безопасность → Долгосрочные токены доступа). Токен вводится только на телефоне в приложении; не пересылайте его в чат, не коммитьте и не храните в файлах.
 - **Экспозиция Assist ограничена:** Настройки → Голосовые помощники (Voice assistants) → Expose/Показать — оставьте доступными только одну тестовую лампу и один датчик температуры. HA сам определяет набор tools и содержимое `homeassistant://assist/context-snapshot` по экспонированным сущностям; компактная LLM (контекст 3072 токена) не вмещает сцену при большом числе сущностей (при 17,8 КБ snapshot модель отвечает `FALLBACK_TEXT` из-за `LLM context overflow`; при 2,5–2,7 КБ всё работает).
-- MCP endpoint: `https://<host>/api/mcp/assist` (по умолчанию в приложении — `https://ha.example.com/api/mcp/assist`); для локального HA допустим `http://<LAN-IP>:8123/api/mcp/assist`. Сервер должен быть доступен с телефона по сети; в тесте телефон был в Wi‑Fi `HomeWiFi` с интернетом.
+- MCP endpoint: `https://<host>/api/mcp/assist` (по умолчанию в приложении — placeholder `https://ha.example.com/api/mcp/assist`, замените на адрес вашего HA); для локального HA допустим `http://<LAN-IP>:8123/api/mcp/assist`. Сервер должен быть доступен с телефона по сети; в тесте телефон был в обычной Wi‑Fi сети с интернетом.
 
 Фактически увиденные возможности HA MCP Server 2026.12.3 (`protocolVersion 2025-11-25`, `serverInfo.name = home-assistant`):
 - `resources/list` → 1 ресурс `homeassistant://assist/context-snapshot`; `resources/templates/list` сервер не поддерживает (`-32601 Method not found`, для подключения не критично);
@@ -366,7 +366,7 @@ I/GigaEdgeNative: MCP tool result: name=intent__HassTurnOn isError=0 text={"spee
 ### Настройка в приложении
 
 1. На главном экране в карточке **«Home Assistant (MCP)»** нажмите **«Настройки Home Assistant…»**.
-2. На отдельном экране проверьте **MCP URL** (по умолчанию `https://ha.example.com/api/mcp/assist`), вставьте **Long-Lived Access Token**, поставьте галочку **«Connect to Home Assistant»** и нажмите **«Сохранить»**. Токен шифруется ключом Android Keystore (AES-256-GCM) и больше не показывается; строка состояния токена меняется на «Токен сохранён в зашифрованном виде…». При сохранении Test MCP автоматически выключается (одновременно режимы включать нельзя), а работающий движок останавливается.
+2. На отдельном экране проверьте **MCP URL** (по умолчанию placeholder `https://ha.example.com/api/mcp/assist` — замените на адрес вашего HA), вставьте **Long-Lived Access Token**, поставьте галочку **«Connect to Home Assistant»** и нажмите **«Сохранить»**. Токен шифруется ключом Android Keystore (AES-256-GCM) и больше не показывается; строка состояния токена меняется на «Токен сохранён в зашифрованном виде…». При сохранении Test MCP автоматически выключается (одновременно режимы включать нельзя), а работающий движок останавливается.
 3. Нажмите **«Назад»**, затем **«Запустить»** на главном экране и дождитесь «Слушает» (~6–10 с: загрузка модели + HTTPS/MCP). В карточке HA на главном экране отображается «Home Assistant: включён — https://ha.example.com…».
 4. Пока движок слушает, откройте **«Настройки Home Assistant…»** — экран показывает живое состояние подключения («Подключено: https://ha.example.com — home-assistant, protocol 2025-11-25»), список **«Доступные tools (N)»** и список **«Сущности из context-snapshot (M)»** (имена, domain и зона).
 5. Скажите, например, «Гига Ёж, какая температура в тестовой комнате?» (реальный датчик) и «Гига Ёж, включи свет в тестовой комнате» / «выключи свет в тестовой комнате» (одна разрешённая лампа). Модель вызывает `homeassistant__GetLiveContext` и `intent__HassTurnOn`/`intent__HassTurnOff`; в логах видны имя инструмента, аргументы и результат.
@@ -376,7 +376,7 @@ I/GigaEdgeNative: MCP tool result: name=intent__HassTurnOn isError=0 text={"spee
 - в `ha_prefs` хранятся только `enabled`, `url`, `token_ct`, `token_iv` (Base64 шифртекста и IV AES-GCM); ключ `gigaedge_ha_token_key_v1` создан в `AndroidKeyStore` и не экспортируется;
 - поле токена — `textPassword`, не сохраняется/не восстанавливается системой, очищается при уничтожении экрана; окно настроек имеет `FLAG_SECURE` (скриншоты и превью в недавних приложениях заблокированы);
 - токен не пишется в logcat, не попадает в Intent/сохранённое состояние и передаётся только в заголовке `Authorization: Bearer` к MCP URL; `LoggingConnection` видит только JSON-RPC методы/параметры/результаты;
-- в логах endpoint — только `https://ha.example.com` (без пути/query/userinfo); аудио не логируется;
+- в логах endpoint — только `https://ha.example.com` (без пути/query/userinfo; в реальном использовании — ваш хост); аудио не логируется;
 - HTTPS: сертификат проверяется curl/OpenSSL (`CURLOPT_SSL_VERIFYPEER`/`VERIFYHOST` включены), CA bundle — `assets/cacert.pem` (Mozilla, снимок curl.se от 2026-12-03, 189 475 байт, SHA-256 `E356A5219F234DA64B8589947E3A6F1ED9FC0906358C8D354D804BF3C0FF2F12`), распаковывается в `filesDir/cacert.pem` и передаётся как `CURLOPT_CAINFO`.
 
 Ожидаемые строки в logcat для Home Assistant (фрагмент `logcat-ha-final.log`):
@@ -403,24 +403,25 @@ I/GigaEdgeNative: session reply: source=ASSISTANT reason='' text_bytes=54
 
 ## Проверено на POCO (этап 10)
 
-POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`; телефон в Wi‑Fi `HomeWiFi` (`192.168.1.37/24`) с интернетом; Home Assistant `2026.12.3` на `https://ha.example.com/api/mcp/assist`:
+POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`; телефон в частной Wi‑Fi сети с интернетом (SSID/IP не публикуются); Home Assistant `2026.12.3` по HTTPS (реальный endpoint пользователя; в примерах — placeholder `https://ha.example.com/api/mcp/assist`):
 
-- APK 0.6.0 (versionCode 6), 51 335 873 байт, SHA-256 `F69085982D8108E523CF0E25B5425ECFD2EE13D92D1C4D707818FD8357714626`; разрешения: `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `INTERNET`, `ACCESS_NETWORK_STATE`; в APK: `assets/cacert.pem` 189 475, `libgiga_edge_runtime.so` 46 488 160 (SDK runtime этапа 9 без изменений), `libc++_shared.so` 1 374 336, `libgigaedge_jni.so` 663 016;
+- APK 0.6.1 (versionCode 7), 51 187 504 байта, SHA-256 `640E9994D8566DF81FDF35483B2A278433481F03BCD901866EF69F9CFC4B3F70`; версия 0.6.1 отличается от проверенной 0.6.0 только placeholder-адресами по умолчанию и подсказками; разрешения: `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `INTERNET`, `ACCESS_NETWORK_STATE`; в APK: `assets/cacert.pem` 189 475, `libgiga_edge_runtime.so` 46 488 160 (SDK runtime этапа 9 без изменений), `libc++_shared.so` 1 374 336, `libgigaedge_jni.so` 663 016;
 - **подключение:** `MCP initialize ok: server=home-assistant version= protocol=2025-11-25` (HTTPS + `Authorization: Bearer`, ~6 с вместе с загрузкой модели), `MCP tools/list ok: count=12` (до ограничения экспозиции) / `count=7` (после), `MCP resources/list ok: count=1`, `resources/templates/list` → `-32601` (HA не поддерживает, не критично), `MCP resource read: uri=homeassistant://assist/context-snapshot bytes=17816` → после ограничения экспозиции 2 486–2 742 байт;
-- **чтение датчика:** `homeassistant__GetLiveContext` для `Тестовый датчик температуры` → `state: '<значение>'`, `°C` → `source=ASSISTANT` 48 байт → TTS; после переименования сущности в HA (перечитано через 60 с) — `Тестовый датчик температуры` → `state: '<значение>'` → ответ 53 байта → TTS;
-- **управление одной лампой:** «Тестовая лампа» (`light.test_lamp`): `GetLiveContext` (`off`) → `intent__HassTurnOn` → `action_done`, success `light.test_lamp`, `failed: []` → ответ 54 байта → TTS; затем `GetLiveContext` (`on`) → `intent__HassTurnOff` → `action_done`, success `light.test_lamp`, `failed: []` → ответ 46 байт → TTS; пользователь подтвердил, что лампа включилась и выключилась;
+- **чтение датчика:** `homeassistant__GetLiveContext` для реального датчика температуры (имя заменено на placeholder `Тестовый датчик температуры`) → `state: '<значение>'`, `°C` → `source=ASSISTANT` 48 байт → TTS; после переименования сущности в HA (перечитано через 60 с) — снова чтение реального значения → ответ 53 байта → TTS;
+- **управление одной лампой:** «Тестовая лампа» (placeholder; реальное имя скрыто) (`light.test_lamp`): `GetLiveContext` (`off`) → `intent__HassTurnOn` → `action_done`, success `light.test_lamp`, `failed: []` → ответ 54 байта → TTS; затем `GetLiveContext` (`on`) → `intent__HassTurnOff` → `action_done`, success `light.test_lamp`, `failed: []` → ответ 46 байт → TTS; пользователь подтвердил, что лампа включилась и выключилась;
 - **полная экспозиция (честный сбой):** при 17 816 байт snapshot две фразы дали `session reply: source=FALLBACK_TEXT reason='LLM context overflow: reused=512 tail=2494 reserved=256 capacity=3072' text_bytes=53`; после ограничения экспозиции в HA (одна лампа + датчик) сцена помещается и ответы идут от LLM (`source=ASSISTANT`);
 - **экран настроек HA:** пользователь открыл его при работающем движке и подтвердил, что отображаются состояние подключения, tools и добавленные в HA сущности; машинный дамп/скриншот недоступны (`uiautomator` на HyperOS падает, `FLAG_SECURE` блокирует скриншоты);
 - **Stop:** `reason=ui_stop_button` — `engine stopped` → `AudioRecord released` → `wake lock released` → `audio focus abandoned` → `foreground stopped: notification removed` → `service stopped`; `Wake Locks: size=0`; падений (`FATAL`, tombstone) нет;
 - **секреты:** в `ha_prefs` только Base64 шифртекста (`token_ct`) и IV (`token_iv`) + `url` + `enabled=true`; скан логов по `Authorization|Bearer|password|api_key|secret|token[=:]` — 0 совпадений; `test_mcp_prefs` — `enabled=false` (одновременно HA не включён);
 - **состояние после теста:** движок остановлен, Home Assistant остаётся включённым (`enabled=true`, токен сохранён зашифрованным), Test MCP выключен; после переустановки APK `install -r` токен и настройки сохраняются, Keystore расшифровывает токен;
-- финальный APK 0.6.0 перепроверен после переустановки: подключение за 5,9 с, `tools/list count=7`, `context-snapshot bytes=2741`, Stop чистый.
+- финальный APK 0.6.0 перепроверен после переустановки: подключение за 5,9 с, `tools/list count=7`, `context-snapshot bytes=2741`, Stop чистый (APK 0.6.1 — только placeholder-адреса по умолчанию; на устройстве сохранённые реальные настройки и токен остаются в prefs/Keystore).
+- реальные адрес HA, имена сущностей/комнат и значения датчика в логах и документации заменены на placeholder-примеры.
 
 Подробности и логи: `..\logs\stage-10\verify-summary.md`, `..\PROGRESS.md`.
 
 ## Проверено на POCO (этап 9)
 
-POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`; телефон в Wi‑Fi `HomeWiFi` (`192.168.1.37/24`), ноутбук с `house.py` — в той же сети (`192.168.1.50/24`), после теста ноутбук возвращён в `OtherWiFi`:
+POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`; телефон и ноутбук с `house.py` были в одной частной Wi‑Fi сети (SSID и IP не публикуются; в примерах — placeholder `192.168.1.50`):
 
 - APK 0.5.0 (versionCode 5), 51 104 745 байт, SHA-256 `AAF1845239F753D58193D241D30141E085DBFF7B76997EF479165F9D111B70CA`; разрешения: `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `INTERNET`, `ACCESS_NETWORK_STATE`; `usesCleartextTraffic=true`;
 - runtime этапа 9 (stripped): 46 488 160 байт, SHA-256 `4B51F684106CE2B3DCDEB430A120D15513EFD2DFEB874D1F3530E78045CC69F0`; `DT_NEEDED` без новых системных библиотек;
@@ -432,7 +433,7 @@ POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS
 - **Stop** кнопкой в приложении (`reason=ui_stop_button`) в каждом раунде: `engine stopped` → `AudioRecord released` → `wake lock released` → `audio focus abandoned` → `foreground stopped: notification removed` → `service stopped`; `dumpsys power` — `Wake Locks: size=0`, `dumpsys activity services` — `startRequested=false`;
 - **падений** (`FATAL`, `Fatal signal`, tombstone) нет;
 - **секреты:** в логах нет `Authorization`/`Bearer`/`password`/`api_key`/`secret`/`token=`; заголовки и аудио не логируются; в логе endpoint только `http://192.168.1.50:8124`;
-- после теста настройка Test MCP снова выключена (`enabled=false`, default), приложение перезапущено; `house.py` остановлен, правило firewall удалено, ноутбук возвращён в Wi‑Fi `OtherWiFi`.
+- после теста настройка Test MCP снова выключена (`enabled=false`, default), приложение перезапущено; `house.py` остановлен, правило firewall удалено.
 
 Подробности и логи: `..\logs\stage-09\verify-summary.md`, `..\PROGRESS.md`.
 
@@ -460,7 +461,7 @@ POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS
 - Обработка потери аудио-фокуса, отказа разрешений и ошибок `AudioRecord` реализована в коде, но на устройстве отдельно не воспроизводилась.
 - Ошибочные сценарии Test MCP (недоступный сервер/таймаут 8 с, некорректный URL в UI, отсутствие `core/config.yaml` или `function_calling/model/config.yaml`) реализованы в коде, но на устройстве отдельно не воспроизводились.
 - Home Assistant и Test MCP нельзя включить одновременно; сейчас на телефоне включён Home Assistant (токен сохранён в Android Keystore), Test MCP выключен, движок остановлен.
-- URL по умолчанию `http://192.168.1.50:8124/api/mcp/assist` привязан к сети `HomeWiFi` (LAN-IP ноутбука `192.168.1.50`); в сети `OtherWiFi` IP ноутбука `192.168.1.50`, поэтому URL нужно изменить в приложении. Телефон и ноутбук должны быть в одной Wi‑Fi сети (телефон не удалось переключить на `OtherWiFi` командами adb — MIUI блокирует `cmd wifi connect-network`; ноутбук на время теста был переключён на `HomeWiFi` вручную).
+- В приложении по умолчанию подставлен placeholder `http://192.168.1.50:8124/api/mcp/assist`; замените IP на LAN-IP вашего ноутбука (телефон и ноутбук должны быть в одной Wi‑Fi сети).
 - Виртуальный дом `house.py` хранит состояние только в памяти, не автозапускается и после теста остановлен; 3D-страница не собрана (нет Node.js), `/` возвращает 404 — MCP и REST-состояние (`/api/scene`) работают.
 - `uiautomator dump` на HyperOS не снимает текст ответа во время активной сессии (ошибка/устаревший дамп), поэтому текст ответов в UI не сохранён; ответы подтверждены `session reply: source=ASSISTANT`, строками TTS и словами пользователя. Текст ответа намеренно не пишется в logcat.
 - `GigaEdge-LLM` — компактная (129M) модель для команд умного дома, а не универсальный чат-ассистент: фразы вне домена (музыка, таймеры, дата/время) она может отклонить или ответить коротко и ограниченно. Это поведение модели, а не подмена вывода. В режиме Test MCP она трактует «свет в спальне» как все лампы комнаты и делает `GetLiveContext` перед каждым действием.

@@ -38,7 +38,10 @@ object HomeAssistantSettings {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
 
-    /** URL Home Assistant MCP Server этапа 10 (пользователь может изменить в настройках). */
+    /**
+     * URL Home Assistant MCP Server по умолчанию — placeholder для примера
+     * (RFC 2606, домен example.com). Укажите в настройках реальный адрес вашего HA.
+     */
     const val DEFAULT_URL = "https://ha.example.com/api/mcp/assist"
 
     private fun prefs(context: Context): SharedPreferences =
