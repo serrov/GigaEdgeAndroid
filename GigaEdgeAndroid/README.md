@@ -1,6 +1,6 @@
 # GigaEdgeAndroid — локальный Giga Edge через JNI (этап 10)
 
-Android-приложение для POCO M4 Pro 4G: локальный голосовой движок Giga Edge с локальной LLM, постоянным прослушиванием в foreground-сервисе, тестовым MCP на виртуальном доме по LAN и подключением к настоящему Home Assistant MCP по HTTPS с защищённым хранением токена.
+Android-приложение (arm64-v8a, Android 13+; тестировалось на POCO M4 Pro 4G): локальный голосовой движок Giga Edge с локальной LLM, постоянным прослушиванием в foreground-сервисе, тестовым MCP на виртуальном доме по LAN и подключением к настоящему Home Assistant MCP по HTTPS с защищённым хранением токена. Готовый APK для установки без сборки — в `..\dist\GigaEdgeAndroid-0.6.1.apk` (инструкция — в корневом [README.md](../README.md#установка-готового-apk-без-сборки)).
 
 > Приложение использует исходный **[Giga Edge SDK](https://github.com/salute-developers/giga-edge-sdk)** (© Giga, MIT) и модели [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) / [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM). Исходники SDK, runtime и модели в этот репозиторий не входят и собираются/скачиваются отдельно. Краткое описание проекта — в корневом [README.md](../README.md).
 
@@ -201,6 +201,11 @@ foreach ($d in 'core','spotter','offline_assistant','asr','eou','tts','function_
 
 ## Сборка Debug APK
 
+Готовая debug-сборка (arm64-v8a, Android 13+, debug-подпись) уже лежит в репозитории:
+`..\dist\GigaEdgeAndroid-0.6.1.apk`, 51 187 504 байта, SHA-256
+`640e9994d8566df81fdf35483b2a278433481f03bcd901866ef69f9cfc4b3f70`; установка без сборки описана в корневом
+[README.md](../README.md#установка-готового-apk-без-сборки).
+
 ```powershell
 cd C:\dev\giga-edge-workspace\GigaEdgeAndroid
 .\gradlew.bat assembleDebug --console=plain
@@ -222,9 +227,13 @@ lib/arm64-v8a/libgiga_edge_runtime.so
 lib/arm64-v8a/libgigaedge_jni.so
 ```
 
-## Установка и запуск на POCO
+## Установка и запуск
 
-На телефоне включены «Отладка по USB» и «Установка через USB», телефон разблокирован. Для локального режима (Test MCP выключен) можно включить **режим полёта** вручную (или `adb shell cmd connectivity airplane-mode enable`, если разрешено HyperOS) — сеть не нужна. Для Test MCP, наоборот, включите Wi‑Fi и убедитесь, что телефон и ноутбук в одной сети (см. раздел «Test MCP: виртуальный дом на Windows»).
+Готовый APK для установки без сборки, скачивание моделей, права и частые проблемы описаны в корневом
+[README.md → «Установка готового APK (без сборки)»](../README.md#установка-готового-apk-без-сборки). Ниже — установка
+APK, собранного из исходников, по USB (проверялось на POCO M4 Pro 4G; подойдёт любой Android 13+ `arm64-v8a`).
+
+На телефоне включены «Отладка по USB» и «Установка через USB», телефон разблокирован. Для локального режима (Test MCP и Home Assistant выключены) можно включить **режим полёта** вручную (или `adb shell cmd connectivity airplane-mode enable`, если разрешено HyperOS) — сеть не нужна. Для Test MCP, наоборот, включите Wi‑Fi и убедитесь, что телефон и ноутбук в одной сети (см. раздел «Test MCP: виртуальный дом на Windows»).
 
 ```powershell
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
@@ -401,7 +410,7 @@ I/GigaEdgeNative: MCP tool result: name=intent__HassTurnOn isError=0 text={"spee
 I/GigaEdgeNative: session reply: source=ASSISTANT reason='' text_bytes=54
 ```
 
-## Проверено на POCO (этап 10)
+## Тестирование на POCO M4 Pro 4G (этап 10)
 
 POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`; телефон в частной Wi‑Fi сети с интернетом (SSID/IP не публикуются); Home Assistant `2026.12.3` по HTTPS (реальный endpoint пользователя; в примерах — placeholder `https://ha.example.com/api/mcp/assist`):
 
@@ -419,7 +428,7 @@ POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS
 
 Подробности и логи: `..\logs\stage-10\verify-summary.md`, `..\PROGRESS.md`.
 
-## Проверено на POCO (этап 9)
+## Тестирование на POCO M4 Pro 4G (этап 9)
 
 POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`; телефон и ноутбук с `house.py` были в одной частной Wi‑Fi сети (SSID и IP не публикуются; в примерах — placeholder `192.168.1.50`):
 
@@ -437,7 +446,7 @@ POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS
 
 Подробности и логи: `..\logs\stage-09\verify-summary.md`, `..\PROGRESS.md`.
 
-## Проверено на POCO (этап 8)
+## Тестирование на POCO M4 Pro 4G (этап 8)
 
 POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`, **режим полёта включён**, активной сети нет:
 

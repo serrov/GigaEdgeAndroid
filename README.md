@@ -1,8 +1,9 @@
-# Giga Edge для Android — голосовой ассистент на POCO M4 Pro 4G
+# Giga Edge для Android — локальный голосовой ассистент с MCP
 
 Кастомное Android-приложение (Kotlin, только Android framework, без AndroidX/Compose) — локальный голосовой
 ассистент с wake word **«Гига Ёж»**, распознаванием речи, локальной LLM, синтезом речи и управлением умным домом
-через MCP: тестовый виртуальный дом по LAN и настоящий Home Assistant по HTTPS.
+через MCP: тестовый виртуальный дом по LAN и настоящий Home Assistant по HTTPS. Подходит для любого устройства на
+Android 13+ с 64-битным ARM-процессором (`arm64-v8a`).
 
 > ## Исходный Giga Edge
 >
@@ -19,6 +20,150 @@
 > **В этот репозиторий входит только Android-клиент и документация.** Исходники SDK, его runtime-библиотека и
 > модели здесь не лежат: SDK собирается отдельно из upstream-репозитория (см. «Сборка runtime SDK»). Все права на
 > Giga Edge SDK и модели принадлежат их авторам; SDK и модели распространяются под лицензией MIT.
+
+## Готовая сборка (APK)
+
+Для тех, кто не хочет собирать приложение сам, готовый APK лежит в репозитории:
+
+- **[dist/GigaEdgeAndroid-0.6.1.apk](dist/GigaEdgeAndroid-0.6.1.apk)** — 51 187 504 байта (~48,8 МиБ)
+- SHA-256: `640e9994d8566df81fdf35483b2a278433481f03bcd901866ef69f9cfc4b3f70` (также в
+  [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt))
+- versionCode 7 / versionName 0.6.1, `arm64-v8a`, Android 13+ (API 31+), targetSdk 34
+- подписан стандартным debug-ключом (`CN=Android Debug`) — обычная debug-сборка, достаточная для установки
+  вручную; для публикации в Google Play понадобится отдельная release-подпись
+- **модели в APK не входят** (~604 МиБ, скачиваются отдельно с Hugging Face), персональных адресов и токенов в
+  APK нет: адреса по умолчанию — placeholder-примеры `https://ha.example.com/api/mcp/assist` и
+  `http://192.168.1.50:8124/api/mcp/assist`
+
+## Установка готового APK (без сборки)
+
+Тестировалось на POCO M4 Pro 4G (Android 13 / HyperOS), но приложение не привязано к этой модели: подойдёт любой
+телефон или планшет с Android 13+ и 64-битным ARM (`arm64-v8a`).
+
+### 1. Проверьте устройство и освободите место
+
+- Android 13+ (API 31+), процессор `arm64-v8a` (APK не содержит библиотек для x86/x86_64 и 32-битного ARM).
+- Свободное место: ~50 МиБ под APK и ~700 МиБ под модели (итого на устройстве ~604 МиБ в `Android/data`).
+
+### 2. Скачайте APK и сверьте SHA-256
+
+```powershell
+Get-FileHash .\GigaEdgeAndroid-0.6.1.apk -Algorithm SHA256
+# сверить с dist/SHA256SUMS.txt (хеш должен совпасть)
+```
+
+На Linux/macOS: `sha256sum -c SHA256SUMS.txt`.
+
+### 3. Установите APK
+
+**С компьютера (рекомендуется, этот же `adb` понадобится для моделей):**
+
+1. На телефоне: Настройки → О телефоне → 7 раз нажать «Номер сборки» → Параметры разработчика → включить
+   **Отладка по USB**.
+2. Подключить телефон кабелем, подтвердить отпечаток RSA на экране.
+3. Выполнить:
+
+```powershell
+adb install -r GigaEdgeAndroid-0.6.1.apk
+```
+
+(`adb` входит в Android SDK platform-tools; можно установить отдельно или использовать полный путь к `adb.exe`.)
+
+**Без компьютера:** скопируйте APK на телефон, откройте файловым менеджером и разрешите установку неизвестных
+приложений для файлового менеджера/браузера; при предупреждении Play Protect выберите «Всё равно установить».
+
+Нюансы установки:
+
+- **Подпись:** если ранее уже была установлена `com.gigaedge.android`, подписанная другим ключом (другой компьютер
+  или release-сборка), обновление поверх не встанет (`INSTALL_FAILED_UPDATE_INCOMPATIBLE` / «Приложение не
+  установлено»). Удалите старую версию (`adb uninstall com.gigaedge.android`) и установите заново — **вместе со
+  старым приложением удалятся настройки и зашифрованный токен HA**, их нужно будет ввести заново. Обновления,
+  подписанные тем же debug-ключом, ставятся поверх с сохранением данных.
+- **Только ARM64:** на x86-эмуляторе или 32-битном ARM установка завершится ошибкой
+  `INSTALL_FAILED_NO_MATCHING_ABIS`.
+
+### 4. Положите модели на телефон
+
+**Модели не входят в APK.** Без них приложение открывается, но при нажатии «Запустить» появится ошибка загрузки
+модели. Нужны две модели с Hugging Face (лицензия MIT, ~604 МиБ):
+
+- [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) — части `core`, `spotter`,
+  `offline_assistant`, `asr`, `eou`, `tts`;
+- [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM) — часть `function_calling`.
+
+Команды выполняются на компьютере из папки с репозиторием (нужны `git clone`/архив репозитория и Python 3.12+):
+
+```powershell
+# 1) скачать модели (~604 МиБ)
+py -m pip install -U huggingface_hub
+$m = "$PWD\model"
+hf download ai-sage/GigaEdge-Models --include "*/*" --local-dir $m
+hf download ai-sage/GigaEdge-LLM --include "*/*" --local-dir $m
+# если команда hf не найдена (Scripts Python не в PATH), замените две строки выше на:
+# py -c "from huggingface_hub import snapshot_download as d; d('ai-sage/GigaEdge-Models', local_dir='model'); d('ai-sage/GigaEdge-LLM', local_dir='model')"
+
+# 2) добавить override-конфиги из репозитория
+Copy-Item .\GigaEdgeAndroid\model-overrides\function_calling\model\config.local_dialogue.yaml .\model\function_calling\model\ -Force
+Copy-Item .\GigaEdgeAndroid\model-overrides\core\config.stage6.yaml .\model\core\ -Force
+
+# 3) загрузить модели в приложение (телефон подключён по USB, отладка включена)
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"   # или adb из PATH
+$dst = "/sdcard/Android/data/com.gigaedge.android/files/model"
+& $adb shell mkdir -p $dst
+foreach ($d in 'core','spotter','offline_assistant','asr','eou','tts','function_calling') {
+  & $adb push ".\model\$d" "$dst/"
+}
+```
+
+Нюансы работы с моделями:
+
+- **`adb push` — рекомендуемый способ:** на Android 13 папка `Android/data` недоступна обычным файловым менеджерам.
+  Можно использовать беспроводную отладку (Android 11+) или `adb` по USB.
+- Копирование ~604 МиБ (80 файлов) занимает несколько минут; папку `model\.cache` копировать не нужно.
+- Проверка на телефоне: `adb shell ls /sdcard/Android/data/com.gigaedge.android/files/model` — должны быть
+  каталоги `core`, `spotter`, `offline_assistant`, `asr`, `eou`, `tts`, `function_calling`.
+- Файл `function_calling/model/config.local_dialogue.yaml` обязателен для локального режима; `core/config.yaml` и
+  `function_calling/model/config.yaml` приходят с моделями и нужны для Test MCP / Home Assistant.
+- Переустановка APK с `adb install -r` (или обновление поверх с тем же ключом) модели и настройки сохраняет.
+
+### 5. Первый запуск и разрешения
+
+1. Откройте **Giga Edge**.
+2. При первом нажатии **«Запустить»** разрешите **микрофон** (`RECORD_AUDIO`), а затем **уведомления**
+   (`POST_NOTIFICATIONS`): без постоянного уведомления foreground-сервис не запустится.
+3. На MIUI/HyperOS (как на тестовом POCO) дополнительно включите в настройках приложения **Автозапуск** и
+   **Экономия батареи → Без ограничений** — иначе система может останавливать фоновое прослушивание.
+4. Дождитесь статуса **«Слушает»** (~6–8 с загрузки модели), скажите **«Гига Ёж»** и фразу (например, «который
+   час?»). Для локального режима сеть не нужна — можно включить режим полёта. Кнопка **«Остановить»** в приложении
+   или в уведомлении освобождает микрофон, `WakeLock` и аудио-фокус.
+
+### 6. Дополнительные режимы (по желанию)
+
+- **Test MCP (виртуальный дом):** на компьютере запустите `python house.py --host 0.0.0.0 --port 8124` из
+  `example/offline_assistant/virtual_house` (Giga Edge SDK), откройте входящий TCP 8124 в брандмауэре, в приложении
+  в блоке «Test MCP (виртуальный дом)» замените placeholder `192.168.1.50` на LAN-IP компьютера (телефон и
+  компьютер в одной Wi‑Fi сети), включите CheckBox и нажмите «Запустить». Подробнее — в
+  [GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md#test-mcp-виртуальный-дом-на-windows-этап-9).
+- **Home Assistant:** в HA включите интеграцию Model Context Protocol Server, создайте отдельного пользователя и
+  Long-Lived Access Token, в приложении откройте «Настройки Home Assistant…», замените placeholder
+  `https://ha.example.com/api/mcp/assist` на адрес вашего HA, вставьте токен, включите **Connect to Home
+  Assistant** и нажмите «Сохранить», затем «Запустить». Экспозицию Assist держите минимальной (одна тестовая лампа
+  и один датчик температуры) — см. ограничение про контекст LLM ниже. Подробнее — в разделе
+  [Home Assistant MCP](GigaEdgeAndroid/README.md#home-assistant-mcp-этап-10).
+
+### 7. Частые проблемы
+
+| Симптом | Причина и решение |
+|---|---|
+| `INSTALL_FAILED_NO_MATCHING_ABIS`, «Приложение не установлено» | APK только для `arm64-v8a` и Android 13+; нужен 64-битный ARM-телефон |
+| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | установлена сборка с другим ключом подписи: `adb uninstall com.gigaedge.android` (настройки и токен удалятся) и установить заново |
+| «Модель: ошибка загрузки», движок не стартует | модели не скачаны или лежат не там; проверьте `/sdcard/Android/data/com.gigaedge.android/files/model/{core,spotter,offline_assistant,asr,eou,tts,function_calling}` и наличие `function_calling/model/config.local_dialogue.yaml`, `core/config.stage6.yaml` |
+| Сервис останавливается в фоне / после блокировки экрана | разрешите автозапуск и «Без ограничений» для Giga Edge (MIUI/HyperOS), отключите оптимизацию батареи |
+| Home Assistant: ошибка подключения, 401 или таймаут | проверьте URL (`.../api/mcp/assist`), что токен не отозван, есть интернет и HA доступен с телефона |
+| Home Assistant отвечает заглушкой, в логе `LLM context overflow` | слишком много сущностей в Assist Expose — оставьте одну лампу и один датчик температуры |
+| Test MCP не подключается | телефон и компьютер в одной Wi‑Fi сети, в URL LAN-IP компьютера (не `127.0.0.1`), порт 8124 открыт в брандмауэре, `house.py` запущен с `--host 0.0.0.0` |
+| После переустановки пропали настройки и токен | `adb uninstall` или смена ключа подписи удаляют данные и ключ Android Keystore; введите URL и токен заново |
+| Нужны технические логи | `adb logcat -s GigaEdgeNative:I GigaEdgeRuntime:I GigaEdgeService:I GigaEdgeHA:I AndroidRuntime:E` |
 
 ## Что умеет приложение
 
@@ -48,9 +193,10 @@
   (≤200 символов), усечённые результаты (≤300 символов), размеры и коды ошибок; заголовки, токены, аудио и текст
   ответов ассистента в логи не попадают.
 
-## Проверено на устройстве
+## Тестирование на POCO M4 Pro 4G
 
-POCO M4 Pro 4G (`2201117PG`, `fleur`), Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`:
+Приложение разрабатывалось как универсальное для Android 13+ / `arm64-v8a`; проверка выполнялась на POCO M4 Pro 4G
+(`2201117PG`, Android 13 / API 33, HyperOS `OS1.0.8.0.TKERUXM`):
 
 - APK 0.6.1 (versionCode 7), 51 187 504 байта, SHA-256
   `640E9994D8566DF81FDF35483B2A278433481F03BCD901866EF69F9CFC4B3F70`. Версия 0.6.1 отличается от 0.6.0 только
@@ -102,6 +248,7 @@ MainActivity ──bind──► AssistantService (foreground, type=microphone, 
 .
 ├─ README.md                  # этот файл — описание проекта
 ├─ PROGRESS.md                # подробный журнал этапов 0–10: что сделано, как проверено, ограничения
+├─ dist/                      # готовый APK (GigaEdgeAndroid-0.6.1.apk) и SHA256SUMS.txt
 ├─ .gitignore
 └─ GigaEdgeAndroid/           # Android-проект (Gradle 8.10.2, AGP 8.7.3, Kotlin 2.0.21)
    ├─ README.md               # подробная техническая инструкция: сборка SDK/APK, модель, HA, Test MCP, логи
@@ -128,7 +275,7 @@ MainActivity ──bind──► AssistantService (foreground, type=microphone, 
 | Android NDK | 29.0.14206865 (r29) |
 | CMake | 3.22.1 (из Android SDK) + Ninja |
 | Gradle / AGP / Kotlin | 8.10.2 (wrapper) / 8.7.3 / 2.0.21 |
-| Устройство | Android 13+ (API 31+), `arm64-v8a` (проверено на POCO M4 Pro 4G) |
+| Устройство | любой Android 13+ (API 31+), `arm64-v8a` (тестировалось на POCO M4 Pro 4G) |
 
 ## Сборка runtime SDK
 
@@ -156,7 +303,9 @@ personalization smart_home_ha spotter synthesis_text tts web web_transport_curl`
 VITS, llama.cpp. Проверенный stripped runtime: 46 488 160 байт, SHA-256
 `4B51F684106CE2B3DCDEB430A120D15513EFD2DFEB874D1F3530E78045CC69F0`.
 
-## Сборка и установка приложения
+## Сборка APK из исходников
+
+Если вы не хотите собирать сами — используйте готовый APK из раздела «Готовая сборка (APK)» выше.
 
 ```powershell
 cd GigaEdgeAndroid
@@ -168,10 +317,11 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 Gradle по умолчанию ищет runtime SDK в `../giga-edge-sdk/build_android_arm64/install` (рядом с папкой
 репозитория); другой путь задаётся так: `.\gradlew.bat assembleDebug -PgigaEdgeInstallDir=<путь>\install`.
+Собранный APK кладётся в `GigaEdgeAndroid/app/build/outputs/apk/debug/app-debug.apk`; чтобы обновить готовую сборку
+в репозитории, скопируйте его в `dist/` и обновите `dist/SHA256SUMS.txt`.
 
-Модели (~604 МиБ) в APK не входят и кладутся на телефон вручную: `ai-sage/GigaEdge-Models` (части `core`,
-`spotter`, `offline_assistant`, `asr`, `eou`, `tts`) и `ai-sage/GigaEdge-LLM` (`function_calling`). Полная
-инструкция с командами `adb push` — в [GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md#модель-на-телефоне).
+Модели (~604 МиБ) в APK не входят и кладутся на телефон вручную (см. раздел «Установка готового APK», шаг 4, и
+[GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md#модель-на-телефоне)).
 
 ## Настройка Home Assistant (кратко)
 
