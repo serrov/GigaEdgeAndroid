@@ -2,6 +2,8 @@
 
 Android-приложение для POCO M4 Pro 4G: локальный голосовой движок Giga Edge с локальной LLM, постоянным прослушиванием в foreground-сервисе, тестовым MCP на виртуальном доме по LAN и подключением к настоящему Home Assistant MCP по HTTPS с защищённым хранением токена.
 
+> Приложение использует исходный **[Giga Edge SDK](https://github.com/salute-developers/giga-edge-sdk)** (© Giga, MIT) и модели [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) / [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM). Исходники SDK, runtime и модели в этот репозиторий не входят и собираются/скачиваются отдельно. Краткое описание проекта — в корневом [README.md](../README.md).
+
 По умолчанию (**Home Assistant и Test MCP выключены**) приложение работает без сети: загружает модель из app-private storage, слушает wake word **«Гига Ёж»**, распознаёт фразу через GigaAM v4, получает ответ локальной LLM `GigaEdge-LLM` (llama.cpp, GGUF) без сцены и без инструментов, синтезирует ответ и проигрывает его через `AudioTrack`. Начиная с этапа 8 прослушивание идёт в `AssistantService` (foreground service, тип `microphone`), поэтому продолжает работать после сворачивания приложения и при выключенном экране.
 
 Два взаимоисключающих MCP-режима включаются только явно пользователем:
@@ -162,7 +164,7 @@ cp build_android_arm64/giga_edge/giga_edge/libgiga_edge_runtime.so \
    build_android_arm64/install/lib/libgiga_edge_runtime.so
 ```
 
-- `--preset stage9` — локальный пресет `cmake/presets/stage9.cmake` (в `giga-edge-sdk/cmake/presets/`, не входит в upstream-коммит `9456bd9`): модули `assistant_core common events features function_calling llm mcp mcp_http model personalization smart_home_ha spotter synthesis_text tts web web_transport_curl`; `TFLITE_ENABLED=ON`, `ONNXRUNTIME_ENABLED=ON`, `USE_VITS_BACKEND=ON`, `LLAMA_CPP_ENABLED=ON`.
+- `--preset stage9` — локальный пресет `cmake/presets/stage9.cmake` (в `giga-edge-sdk/cmake/presets/`, не входит в upstream-коммит `9456bd9`; копия для сборки лежит в репозитории приложения — `GigaEdgeAndroid/sdk-preset/stage9.cmake`): модули `assistant_core common events features function_calling llm mcp mcp_http model personalization smart_home_ha spotter synthesis_text tts web web_transport_curl`; `TFLITE_ENABLED=ON`, `ONNXRUNTIME_ENABLED=ON`, `USE_VITS_BACKEND=ON`, `LLAMA_CPP_ENABLED=ON`.
 - Runtime stripped: **46 488 160 байт**, SHA-256 `4B51F684106CE2B3DCDEB430A120D15513EFD2DFEB874D1F3530E78045CC69F0`; `DT_NEEDED`: `libm`, `liblog`, `libdl`, `libz`, `libc++_shared`, `libc` (curl/openssl слинкованы статически). Копия: `..\logs\stage-09\libgiga_edge_runtime.stripped.so`, рецепт: `..\logs\stage-09\build-shared-runtime.sh/.log`, проверка: `..\logs\stage-09\runtime-info.txt`.
 - Этап 10 не пересобирает SDK runtime: используется тот же `libgiga_edge_runtime.so` этапа 9 (в нём уже есть `mcp`, `mcp_http`, `web_transport_curl` с OpenSSL и заголовками `HttpConnectionOptions::headers`/`CurlWebTransportOptions::ca_info`); пересобран только JNI-мост `libgigaedge_jni.so` и добавлен `assets/cacert.pem`.
 - Если дерево SDK лежит в другом месте, передайте Gradle-параметр `-PgigaEdgeInstallDir=<путь>\install`.
