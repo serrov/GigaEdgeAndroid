@@ -1,17 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Giga Edge</string>
-    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM без инструментов и синтез ответа. Home Assistant, MCP и сеть на этом этапе не используются.</string>
+    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM без инструментов и синтез ответа. Этап 8: постоянное прослушивание в foreground-сервисе с типом microphone. Home Assistant, MCP и сеть не используются.</string>
     <string name="state_caption">Состояние движка</string>
     <string name="state_idle">Ожидает запуска</string>
     <string name="state_loading">Загрузка модели…</string>
     <string name="state_running">Слушает</string>
+    <string name="state_paused">Пауза: аудио-фокус занят</string>
     <string name="state_error">Ошибка</string>
     <string name="action_start">Запустить</string>
     <string name="action_stop">Остановить</string>
     <string name="error_detail">Ошибка: %1$s</string>
     <string name="error_unknown">неизвестная ошибка</string>
-    <string name="shell_note">Start загружает модель из app-private storage и запускает native runtime. Stop освобождает микрофон и динамик и уничтожает runtime.</string>
+    <string name="shell_note">Start запускает foreground-сервис с типом microphone: модель загружается из app-private storage, wake word слушается в фоне и при выключенном экране. Постоянное уведомление показывает состояние и позволяет остановить сервис. Stop освобождает микрофон, динамик, native runtime и WakeLock.</string>
+
+    <string name="notif_channel_name">Giga Edge: прослушивание</string>
+    <string name="notif_channel_description">Постоянное уведомление во время прослушивания wake word</string>
+    <string name="notif_title">Giga Edge</string>
+    <string name="notif_text_loading">Загрузка модели…</string>
+    <string name="notif_text_listening">Слушает: ожидание «Гига Ёж»</string>
+    <string name="notif_text_paused">Пауза: аудио-фокус занят другим приложением</string>
+    <string name="notif_text_error">Ошибка: %1$s</string>
+    <string name="notif_action_stop">Остановить</string>
+
+    <string name="service_error_mic_permission">Нет разрешения RECORD_AUDIO — сервис не может слушать</string>
+    <string name="service_error_wake_lock">Не удалось получить частичный WakeLock</string>
+    <string name="service_error_audio_focus">Не удалось получить аудио-фокус для прослушивания</string>
+    <string name="service_error_foreground">Не удалось перевести сервис в foreground с типом microphone</string>
+    <string name="service_error_start_format">Не удалось запустить foreground-сервис: %1$s</string>
+
+    <string name="notification_permission_title">Разрешение на уведомления</string>
+    <string name="notification_permission_rationale">Постоянное уведомление показывает, что ассистент слушает, и позволяет остановить его. Без разрешения на уведомления запуск сервиса невозможен.</string>
+    <string name="notification_permission_continue">Разрешить</string>
+    <string name="notification_permission_denied">Нет разрешения POST_NOTIFICATIONS — постоянное уведомление не будет показано, сервис не запущен. Разрешите уведомления в настройках приложения.</string>
 
     <string name="model_caption">Модель</string>
     <string name="model_idle">Модель: не загружена</string>

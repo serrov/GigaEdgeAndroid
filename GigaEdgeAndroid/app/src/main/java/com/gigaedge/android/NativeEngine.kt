@@ -1,7 +1,7 @@
 package com.gigaedge.android
 
 /**
- * JNI-обёртка над локальным Giga Edge SDK (этап 6).
+ * JNI-обёртка над локальным Giga Edge SDK (этап 8).
  *
  * Загружает `libgigaedge_jni.so`; сам SDK приходит как `libgiga_edge_runtime.so`
  * и `libc++_shared.so` в том же APK.

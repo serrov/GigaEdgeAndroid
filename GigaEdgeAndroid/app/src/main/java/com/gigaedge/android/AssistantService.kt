@@ -1,0 +1,526 @@
+package com.gigaedge.android
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Binder
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Этап 8: foreground-сервис с типом `microphone` для непрерывного прослушивания.
+ *
+ * Запускается только из видимой MainActivity (после разрешения RECORD_AUDIO) через
+ * startForegroundService(ACTION_START). Сразу после старта показывает постоянное
+ * уведомление с действием «Остановить». Держит native Giga Edge runtime, AudioRecord
+ * (16 кГц), AudioTrack (TTS), частичный WakeLock и аудио-фокус, пока идёт прослушивание.
+ *
+ * Сеть, MCP, Home Assistant и tool calls не используются.
+ */
+class AssistantService : Service(), NativeRuntimeController.Listener {
+
+    enum class Phase { IDLE, LOADING, RUNNING, PAUSED, ERROR }
+
+    enum class TtsPhase { IDLE, PLAYING, DONE }
+
+    /** Снимок состояния для UI; обновляется только в главном потоке. */
+    data class Snapshot(
+        val phase: Phase = Phase.IDLE,
+        val error: String? = null,
+        val wakeDetected: Boolean = false,
+        val transcript: String? = null,
+        val reply: String? = null,
+        val ttsPhase: TtsPhase = TtsPhase.IDLE,
+        val ttsRate: Int = 0,
+        val micLevel: Int = 0,
+    )
+
+    fun interface UiListener {
+        fun onSnapshot(snapshot: Snapshot)
+    }
+
+    inner class LocalBinder : Binder() {
+        fun getService(): AssistantService = this@AssistantService
+    }
+
+    private val binder = LocalBinder()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeners = LinkedHashSet<UiListener>()
+    private val engineLock = Any()
+    private val stopping = AtomicBoolean(false)
+    private val engineExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "GigaEdgeAssistantService").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var controller: NativeRuntimeController? = null
+
+    private var snapshot = Snapshot()
+    private var notificationManager: NotificationManager? = null
+    private var audioManager: AudioManager? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var foregroundStarted = false
+    private var pausedForFocus = false
+
+    override fun onCreate() {
+        super.onCreate()
+        notificationManager = getSystemService(NotificationManager::class.java)
+        audioManager = getSystemService(AudioManager::class.java)
+        createNotificationChannel()
+        Log.i(TAG, "service created")
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> handleStartRequest()
+            ACTION_STOP -> requestStop("notification_action")
+            else -> {
+                // START_NOT_STICKY: после перезапуска процесса система не должна
+                // поднимать микрофонный сервис без явного действия пользователя.
+                Log.i(TAG, "start without ACTION_START: stopSelf")
+                stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "task removed: foreground service keeps listening")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        Log.i(TAG, "service destroyed")
+        stopping.set(true)
+        mainHandler.removeCallbacksAndMessages(null)
+        listeners.clear()
+        synchronized(engineLock) {
+            val current = controller
+            controller = null
+            if (current != null) {
+                try {
+                    current.destroy()
+                } catch (error: Exception) {
+                    Log.w(TAG, "native destroy failed: ${error.message}")
+                }
+            }
+        }
+        releaseWakeLock()
+        abandonAudioFocus()
+        engineExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ---- API для Activity (главный поток) ----
+
+    fun addListener(listener: UiListener) {
+        listeners.add(listener)
+        listener.onSnapshot(snapshot)
+    }
+
+    fun removeListener(listener: UiListener) {
+        listeners.remove(listener)
+    }
+
+    fun currentSnapshot(): Snapshot = snapshot
+
+    fun stopFromUi() {
+        if (snapshot.phase == Phase.IDLE) return
+        requestStop("ui_stop_button")
+    }
+
+    // ---- Запуск / остановка ----
+
+    private fun handleStartRequest() {
+        val phase = snapshot.phase
+        if (phase == Phase.LOADING || phase == Phase.RUNNING || phase == Phase.PAUSED) {
+            Log.i(TAG, "start ignored: already active (phase=$phase)")
+            return
+        }
+
+        stopping.set(false)
+        Log.i(TAG, "start requested")
+        pausedForFocus = false
+        updateSnapshot { Snapshot(phase = Phase.LOADING) }
+        val foregroundOk = startForegroundWithNotification(
+            buildNotification(getString(R.string.notif_text_loading))
+        )
+        if (!foregroundOk) return
+        engineExecutor.execute { startEngineOnWorker() }
+    }
+
+    private fun requestStop(reason: String) {
+        if (!stopping.compareAndSet(false, true)) return
+        Log.i(TAG, "stop requested: reason=$reason")
+        engineExecutor.execute {
+            teardownEngine()
+            mainHandler.post {
+                updateSnapshot { Snapshot() }
+                stopForegroundAndSelf()
+                Log.i(TAG, "service stopped")
+            }
+        }
+    }
+
+    private fun startEngineOnWorker() {
+        if (stopping.get()) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            failEngine(getString(R.string.service_error_mic_permission))
+            return
+        }
+        if (!acquireWakeLock()) {
+            failEngine(getString(R.string.service_error_wake_lock))
+            return
+        }
+        if (!requestAudioFocus()) {
+            releaseWakeLock()
+            failEngine(getString(R.string.service_error_audio_focus))
+            return
+        }
+
+        val runtime = NativeRuntimeController(this)
+        val accepted = synchronized(engineLock) {
+            if (stopping.get() || controller != null) {
+                false
+            } else {
+                controller = runtime
+                true
+            }
+        }
+        if (!accepted) {
+            runtime.destroy()
+            releaseWakeLock()
+            abandonAudioFocus()
+            return
+        }
+        runtime.start(modelDir())
+    }
+
+    /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */
+    private fun teardownEngine() {
+        stopController()
+        releaseWakeLock()
+        abandonAudioFocus()
+    }
+
+    private fun stopController() {
+        val current = synchronized(engineLock) {
+            val c = controller
+            controller = null
+            c
+        }
+        if (current == null) return
+        try {
+            current.stop()
+        } catch (error: Exception) {
+            Log.w(TAG, "native stop failed: ${error.message}")
+        }
+        try {
+            current.destroy()
+        } catch (error: Exception) {
+            Log.w(TAG, "native destroy failed: ${error.message}")
+        }
+    }
+
+    private fun failEngine(message: String) {
+        if (stopping.get()) return
+        Log.e(TAG, "engine failure: $message")
+        val apply = Runnable {
+            updateSnapshot { Snapshot(phase = Phase.ERROR, error = message) }
+            updateNotification(getString(R.string.notif_text_error, message))
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
+        engineExecutor.execute { teardownEngine() }
+    }
+
+    private fun stopForegroundAndSelf() {
+        if (foregroundStarted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
+            Log.i(TAG, "foreground stopped: notification removed")
+        }
+        stopSelf()
+    }
+
+    // ---- Уведомление и foreground ----
+
+    private fun createNotificationChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.notif_channel_description)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setSound(null, null)
+            enableVibration(false)
+        }
+        notificationManager?.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            ),
+            flags
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, AssistantService::class.java).setAction(ACTION_STOP),
+            flags
+        )
+        val stopIcon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_assistant)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(Notification.Action.Builder(stopIcon, getString(R.string.notif_action_stop), stopIntent).build())
+            .build()
+    }
+
+    private fun startForegroundWithNotification(notification: Notification): Boolean {
+        if (foregroundStarted) {
+            notificationManager?.notify(NOTIFICATION_ID, notification)
+            return true
+        }
+        return try {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+            foregroundStarted = true
+            Log.i(TAG, "startForeground: id=$NOTIFICATION_ID type=microphone")
+            true
+        } catch (error: Exception) {
+            Log.e(TAG, "startForeground failed: ${error.javaClass.simpleName}: ${error.message}")
+            failEngine(getString(R.string.service_error_foreground))
+            false
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        if (!foregroundStarted) return
+        notificationManager?.notify(NOTIFICATION_ID, buildNotification(text))
+    }
+
+    // ---- WakeLock и аудио-фокус ----
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock(): Boolean {
+        return try {
+            val powerManager = getSystemService(PowerManager::class.java)
+            val lock = wakeLock ?: powerManager
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            if (!lock.isHeld) {
+                lock.acquire()
+                Log.i(TAG, "wake lock acquired: partial")
+            }
+            true
+        } catch (error: Exception) {
+            Log.e(TAG, "wake lock acquire failed: ${error.message}")
+            false
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        try {
+            if (lock.isHeld) {
+                lock.release()
+                Log.i(TAG, "wake lock released")
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "wake lock release failed: ${error.message}")
+        }
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val manager = audioManager ?: return false
+        // Повторный запрос после паузы: старый запрос больше не нужен.
+        abandonAudioFocus()
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attributes)
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener { change ->
+                mainHandler.post { handleAudioFocusChange(change) }
+            }
+            .build()
+        focusRequest = request
+        val result = try {
+            manager.requestAudioFocus(request)
+        } catch (error: Exception) {
+            Log.e(TAG, "audio focus request failed: ${error.message}")
+            AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        }
+        Log.i(TAG, "audio focus request result=$result")
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        val request = focusRequest ?: return
+        focusRequest = null
+        try {
+            audioManager?.abandonAudioFocusRequest(request)
+            Log.i(TAG, "audio focus abandoned")
+        } catch (error: Exception) {
+            Log.w(TAG, "audio focus abandon failed: ${error.message}")
+        }
+    }
+
+    private fun handleAudioFocusChange(change: Int) {
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                Log.i(TAG, "audio focus gained")
+                if (pausedForFocus && !stopping.get()) {
+                    pausedForFocus = false
+                    updateSnapshot { it.copy(phase = Phase.LOADING, ttsPhase = TtsPhase.IDLE) }
+                    updateNotification(getString(R.string.notif_text_loading))
+                    engineExecutor.execute { startEngineOnWorker() }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                Log.i(TAG, "audio focus lost: transient")
+                if (!stopping.get() && !pausedForFocus) {
+                    pausedForFocus = true
+                    updateSnapshot { it.copy(phase = Phase.PAUSED, ttsPhase = TtsPhase.IDLE) }
+                    updateNotification(getString(R.string.notif_text_paused))
+                    engineExecutor.execute {
+                        stopController()
+                        releaseWakeLock()
+                    }
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                Log.i(TAG, "audio focus lost: permanent")
+                requestStop("audio_focus_loss")
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                Log.i(TAG, "audio focus duck requested: continue listening")
+            }
+            else -> Log.i(TAG, "audio focus changed: $change")
+        }
+    }
+
+    // ---- Колбэки NativeRuntimeController (главный поток) ----
+
+    override fun onEngineLoading() {
+        updateSnapshot { it.copy(phase = Phase.LOADING, ttsPhase = TtsPhase.IDLE) }
+        updateNotification(getString(R.string.notif_text_loading))
+    }
+
+    override fun onEngineReady() {
+        Log.i(TAG, "engine ready: continuous listening active")
+        updateSnapshot {
+            it.copy(
+                phase = Phase.RUNNING,
+                error = null,
+                wakeDetected = false,
+                ttsPhase = TtsPhase.IDLE
+            )
+        }
+        updateNotification(getString(R.string.notif_text_listening))
+    }
+
+    override fun onEngineError(message: String) {
+        failEngine(message)
+    }
+
+    override fun onEngineStopped() {
+        if (stopping.get() || pausedForFocus || snapshot.phase == Phase.ERROR) return
+        updateSnapshot { it.copy(phase = Phase.IDLE, ttsPhase = TtsPhase.IDLE, wakeDetected = false) }
+        updateNotification(getString(R.string.notif_text_loading))
+    }
+
+    override fun onWakeWord() {
+        updateSnapshot { it.copy(wakeDetected = true) }
+    }
+
+    override fun onTranscript(text: String) {
+        updateSnapshot { it.copy(transcript = text) }
+    }
+
+    override fun onReply(text: String) {
+        updateSnapshot { it.copy(reply = text) }
+    }
+
+    override fun onTtsStarted(sampleRate: Int) {
+        updateSnapshot { it.copy(ttsPhase = TtsPhase.PLAYING, ttsRate = sampleRate) }
+    }
+
+    override fun onTtsStopped() {
+        updateSnapshot { it.copy(ttsPhase = TtsPhase.DONE) }
+    }
+
+    override fun onMicLevel(percent: Int) {
+        updateSnapshot { it.copy(micLevel = percent) }
+    }
+
+    private fun updateSnapshot(transform: (Snapshot) -> Snapshot) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { updateSnapshot(transform) }
+            return
+        }
+        val updated = transform(snapshot)
+        snapshot = updated
+        for (listener in listeners.toList()) {
+            listener.onSnapshot(updated)
+        }
+    }
+
+    private fun modelDir(): String {
+        val root = getExternalFilesDir(null) ?: filesDir
+        return File(root, "model").absolutePath
+    }
+
+    companion object {
+        const val ACTION_START = "com.gigaedge.android.action.START"
+        const val ACTION_STOP = "com.gigaedge.android.action.STOP"
+
+        private const val TAG = "GigaEdgeService"
+        private const val CHANNEL_ID = "gigaedge_assistant"
+        private const val NOTIFICATION_ID = 1001
+        private const val WAKE_LOCK_TAG = "GigaEdge:Assistant"
+    }
+}

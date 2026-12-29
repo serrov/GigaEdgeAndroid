@@ -4,24 +4,30 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
 import android.widget.ProgressBar
 import android.widget.TextView
-import java.io.File
 import java.util.Locale
 
 /**
- * Этап 6: локальный Giga Edge runtime через JNI.
+ * Этап 8: управление foreground-сервисом AssistantService (тип microphone).
  *
- * Start загружает модель из app-private storage, запускает wake word/ASR/TTS.
- * Stop освобождает микрофон и динамик и уничтожает runtime.
+ * Start запускает сервис из видимой Activity после разрешений RECORD_AUDIO и
+ * POST_NOTIFICATIONS. Сервис владеет native runtime, микрофоном, TTS, WakeLock и
+ * аудио-фокусом; Activity только связывается с ним и отображает состояние.
+ * Stop из Activity или уведомления освобождает микрофон и уничтожает runtime.
  * Home Assistant, MCP и сеть не используются.
  */
 class MainActivity : Activity() {
@@ -30,6 +36,7 @@ class MainActivity : Activity() {
         IDLE,
         LOADING,
         RUNNING,
+        PAUSED,
         ERROR,
     }
 
@@ -55,14 +62,32 @@ class MainActivity : Activity() {
     private lateinit var playToneButton: Button
 
     private lateinit var audioController: AudioProbeController
-    private lateinit var runtimeController: NativeRuntimeController
 
+    private var assistantService: AssistantService? = null
+    private var serviceBound = false
     private var state: ShellState = ShellState.IDLE
     private var errorMessage: String? = null
 
-    private val modelDir: String by lazy {
-        val root = getExternalFilesDir(null) ?: filesDir
-        File(root, "model").absolutePath
+    private val snapshotListener = AssistantService.UiListener { snapshot -> applySnapshot(snapshot) }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? AssistantService.LocalBinder ?: return
+            val assistant = binder.getService()
+            assistantService = assistant
+            serviceBound = true
+            assistant.addListener(snapshotListener)
+            applySnapshot(assistant.currentSnapshot())
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            assistantService?.removeListener(snapshotListener)
+            assistantService = null
+            serviceBound = false
+            if (state != ShellState.ERROR && state != ShellState.IDLE) {
+                applySnapshot(AssistantService.Snapshot())
+            }
+        }
     }
 
     private val audioListener = object : AudioProbeController.Listener {
@@ -137,76 +162,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private val runtimeListener = object : NativeRuntimeController.Listener {
-        override fun onEngineLoading() {
-            state = ShellState.LOADING
-            errorMessage = null
-            modelText.setText(R.string.model_loading)
-            wakeText.setText(R.string.wake_waiting)
-            engineLevelBar.progress = 0
-            render()
-        }
-
-        override fun onEngineReady() {
-            state = ShellState.RUNNING
-            errorMessage = null
-            modelText.setText(R.string.model_ready)
-            wakeText.setText(R.string.wake_waiting)
-            ttsText.setText(R.string.tts_idle)
-            render()
-        }
-
-        override fun onEngineError(message: String) {
-            state = ShellState.ERROR
-            errorMessage = message
-            modelText.setText(R.string.model_error)
-            render()
-            runtimeController.stop()
-        }
-
-        override fun onEngineStopped() {
-            // An error keeps its state and message until the user presses Stop or Start again.
-            if (state != ShellState.ERROR) {
-                state = ShellState.IDLE
-                modelText.setText(R.string.model_idle)
-                wakeText.setText(R.string.wake_idle)
-                ttsText.setText(R.string.tts_idle)
-                engineLevelBar.progress = 0
-                engineLevelText.text = getString(R.string.mic_level_format, 0)
-            }
-            render()
-        }
-
-        override fun onWakeWord() {
-            wakeText.setText(R.string.wake_detected)
-        }
-
-        override fun onTranscript(text: String) {
-            transcriptText.text = getString(R.string.transcript_format, text)
-        }
-
-        override fun onReply(text: String) {
-            replyText.text = if (text.isBlank()) {
-                getString(R.string.reply_empty)
-            } else {
-                getString(R.string.reply_format, text)
-            }
-        }
-
-        override fun onTtsStarted(sampleRate: Int) {
-            ttsText.text = getString(R.string.tts_playing, sampleRate)
-        }
-
-        override fun onTtsStopped() {
-            ttsText.setText(R.string.tts_done)
-        }
-
-        override fun onMicLevel(percent: Int) {
-            engineLevelBar.progress = percent
-            engineLevelText.text = getString(R.string.mic_level_format, percent)
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -233,12 +188,12 @@ class MainActivity : Activity() {
         playToneButton = findViewById(R.id.playToneButton)
 
         audioController = AudioProbeController(audioListener)
-        runtimeController = NativeRuntimeController(runtimeListener)
 
         if (savedInstanceState != null) {
             errorMessage = savedInstanceState.getString(ERROR_KEY)
             if (errorMessage != null) {
                 state = ShellState.ERROR
+                modelText.setText(R.string.model_error)
             }
         }
 
@@ -251,39 +206,169 @@ class MainActivity : Activity() {
         render()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!serviceBound) {
+            val intent = Intent(this, AssistantService::class.java)
+            try {
+                serviceBound = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+            } catch (error: Exception) {
+                serviceBound = false
+                showLocalError(error.message ?: error.javaClass.simpleName)
+            }
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(ERROR_KEY, errorMessage)
         super.onSaveInstanceState(outState)
     }
 
     override fun onStop() {
-        runtimeController.stop()
+        if (serviceBound) {
+            assistantService?.removeListener(snapshotListener)
+            try {
+                unbindService(serviceConnection)
+            } catch (_: IllegalArgumentException) {
+            }
+            serviceBound = false
+            assistantService = null
+        }
+        // Сервис продолжает работать в фоне; останавливается только диагностика этапа 5.
         audioController.stopAll()
         super.onStop()
     }
 
     override fun onDestroy() {
-        runtimeController.destroy()
         audioController.shutdown()
         super.onDestroy()
     }
 
+    private fun applySnapshot(snapshot: AssistantService.Snapshot) {
+        state = when (snapshot.phase) {
+            AssistantService.Phase.IDLE -> ShellState.IDLE
+            AssistantService.Phase.LOADING -> ShellState.LOADING
+            AssistantService.Phase.RUNNING -> ShellState.RUNNING
+            AssistantService.Phase.PAUSED -> ShellState.PAUSED
+            AssistantService.Phase.ERROR -> ShellState.ERROR
+        }
+        errorMessage = snapshot.error
+
+        modelText.setText(
+            when (state) {
+                ShellState.IDLE -> R.string.model_idle
+                ShellState.LOADING -> R.string.model_loading
+                ShellState.RUNNING, ShellState.PAUSED -> R.string.model_ready
+                ShellState.ERROR -> R.string.model_error
+            }
+        )
+        wakeText.setText(
+            when {
+                state == ShellState.RUNNING && snapshot.wakeDetected -> R.string.wake_detected
+                state == ShellState.RUNNING || state == ShellState.LOADING -> R.string.wake_waiting
+                else -> R.string.wake_idle
+            }
+        )
+        transcriptText.text = snapshot.transcript?.let {
+            getString(R.string.transcript_format, it)
+        } ?: getString(R.string.transcript_empty)
+        replyText.text = snapshot.reply?.let {
+            getString(R.string.reply_format, it)
+        } ?: getString(R.string.reply_empty)
+        ttsText.text = when (snapshot.ttsPhase) {
+            AssistantService.TtsPhase.IDLE -> getString(R.string.tts_idle)
+            AssistantService.TtsPhase.PLAYING -> getString(R.string.tts_playing, snapshot.ttsRate)
+            AssistantService.TtsPhase.DONE -> getString(R.string.tts_done)
+        }
+        engineLevelBar.progress = snapshot.micLevel
+        engineLevelText.text = getString(R.string.mic_level_format, snapshot.micLevel)
+        render()
+    }
+
+    private fun showLocalError(message: String) {
+        applySnapshot(
+            AssistantService.Snapshot(
+                phase = AssistantService.Phase.ERROR,
+                error = message
+            )
+        )
+    }
+
     private fun onStartClick() {
-        if (state == ShellState.LOADING || state == ShellState.RUNNING) return
+        if (state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED) return
         if (audioController.isRecording || audioController.isTonePlaying) {
             audioController.stopAll()
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            runtimeController.start(modelDir)
+            ensureNotificationPermissionThenStart()
             return
         }
         requestMicPermission(PendingAction.START_ENGINE)
     }
 
     private fun onStopClick() {
-        runtimeController.stop()
-        state = ShellState.IDLE
-        render()
+        val assistant = assistantService
+        if (assistant == null) {
+            // Сервис ещё не привязан (например, локальная ошибка разрешения) — просто
+            // сбрасываем UI; если сервис всё же запущен, попробуем послать ему Stop.
+            if (state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED) {
+                try {
+                    startService(
+                        Intent(this, AssistantService::class.java)
+                            .setAction(AssistantService.ACTION_STOP)
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            applySnapshot(AssistantService.Snapshot())
+            return
+        }
+        if (assistant.currentSnapshot().phase == AssistantService.Phase.IDLE) {
+            applySnapshot(AssistantService.Snapshot())
+            return
+        }
+        assistant.stopFromUi()
+    }
+
+    private fun ensureNotificationPermissionThenStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingAction = PendingAction.START_ENGINE
+            AlertDialog.Builder(this)
+                .setTitle(R.string.notification_permission_title)
+                .setMessage(R.string.notification_permission_rationale)
+                .setPositiveButton(R.string.notification_permission_continue) { _, _ ->
+                    requestPermissions(
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQUEST_CODE_NOTIFICATIONS
+                    )
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ ->
+                    pendingAction = null
+                    showLocalError(getString(R.string.notification_permission_denied))
+                }
+                .show()
+            return
+        }
+        pendingAction = null
+        startAssistantService()
+    }
+
+    private fun startAssistantService() {
+        applySnapshot(AssistantService.Snapshot(phase = AssistantService.Phase.LOADING))
+        val intent = Intent(this, AssistantService::class.java)
+            .setAction(AssistantService.ACTION_START)
+        try {
+            startForegroundService(intent)
+        } catch (error: Exception) {
+            showLocalError(
+                getString(
+                    R.string.service_error_start_format,
+                    error.message ?: error.javaClass.simpleName
+                )
+            )
+        }
     }
 
     private fun render() {
@@ -294,6 +379,7 @@ class MainActivity : Activity() {
                 ShellState.IDLE -> R.string.state_idle
                 ShellState.LOADING -> R.string.state_loading
                 ShellState.RUNNING -> R.string.state_running
+                ShellState.PAUSED -> R.string.state_paused
                 ShellState.ERROR -> R.string.state_error
             }
         )
@@ -303,6 +389,7 @@ class MainActivity : Activity() {
                     ShellState.IDLE -> R.color.status_idle
                     ShellState.LOADING -> R.color.status_running
                     ShellState.RUNNING -> R.color.status_running
+                    ShellState.PAUSED -> R.color.status_running
                     ShellState.ERROR -> R.color.status_error
                 }
             )
@@ -320,7 +407,9 @@ class MainActivity : Activity() {
     }
 
     private fun updateControls() {
-        val engineActive = state == ShellState.LOADING || state == ShellState.RUNNING
+        val engineActive = state == ShellState.LOADING ||
+            state == ShellState.RUNNING ||
+            state == ShellState.PAUSED
 
         startButton.isEnabled = state == ShellState.IDLE || state == ShellState.ERROR
         stopButton.isEnabled = engineActive || state == ShellState.ERROR
@@ -380,7 +469,7 @@ class MainActivity : Activity() {
     private fun performPending(action: PendingAction) {
         pendingAction = null
         when (action) {
-            PendingAction.START_ENGINE -> runtimeController.start(modelDir)
+            PendingAction.START_ENGINE -> ensureNotificationPermissionThenStart()
             PendingAction.START_PROBE -> audioController.startRecording()
         }
     }
@@ -410,17 +499,41 @@ class MainActivity : Activity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_CODE_RECORD_AUDIO) return
-
-        val granted = grantResults.isNotEmpty() &&
-            grantResults[0] == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            pendingAction?.let { performPending(it) }
-        } else {
-            pendingAction = null
-            micStatusText.setTextColor(getColor(R.color.status_error))
-            micStatusText.setText(R.string.mic_permission_denied)
-            updateControls()
+        when (requestCode) {
+            REQUEST_CODE_RECORD_AUDIO -> {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                val action = pendingAction
+                pendingAction = null
+                if (granted) {
+                    when (action) {
+                        PendingAction.START_ENGINE -> ensureNotificationPermissionThenStart()
+                        PendingAction.START_PROBE -> audioController.startRecording()
+                        null -> Unit
+                    }
+                } else {
+                    micStatusText.setTextColor(getColor(R.color.status_error))
+                    micStatusText.setText(R.string.mic_permission_denied)
+                    if (action == PendingAction.START_ENGINE) {
+                        showLocalError(getString(R.string.mic_permission_denied))
+                    } else {
+                        updateControls()
+                    }
+                }
+            }
+            REQUEST_CODE_NOTIFICATIONS -> {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                val action = pendingAction
+                pendingAction = null
+                if (granted) {
+                    if (action == PendingAction.START_ENGINE) {
+                        startAssistantService()
+                    }
+                } else {
+                    showLocalError(getString(R.string.notification_permission_denied))
+                }
+            }
         }
     }
 
@@ -452,5 +565,6 @@ class MainActivity : Activity() {
         private const val PREFS_NAME = "audio_probe_prefs"
         private const val KEY_MIC_REQUESTED = "mic_permission_requested"
         private const val REQUEST_CODE_RECORD_AUDIO = 1001
+        private const val REQUEST_CODE_NOTIFICATIONS = 1002
     }
 }

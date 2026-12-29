@@ -451,6 +451,52 @@
 
 - Модель `GigaEdge-LLM` загружается локально и обрабатывает запрос без сети (режим полёта), wake word работает, речь распознаётся, ответ генерируется локальной LLM и озвучивается через TTS; команды умного дома не выполняются, MCP/Home Assistant/HTTP не используются; fallback на случай tool call/ошибки сохранён; результаты исследования и ограничения задокументированы честно. **Критерий выполнен.**
 
+## Этап 8 — Фоновая работа и непрерывное прослушивание
+
+- **Дата:** 2026-12-29
+- **Статус:** выполнен частично ⚠️ (функциональные проверки пройдены; длительный тест 30–60 минут и Stop кнопкой в приложении пропущены по решению пользователя)
+- **Проект:** `C:\dev\giga-edge-workspace\GigaEdgeAndroid`
+- **Устройство:** POCO M4 Pro 4G `2201117PG` (codename `fleur`), серийник `<serial>`, Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`
+- **Сеть:** режим полёта включён (`airplane_mode_on=1`, `wifi_on=3`, `bluetooth_on=2`, `Active default network: none`)
+
+### 8.1. Реализация
+
+- `AndroidManifest.xml`: разрешения `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK`; `INTERNET` намеренно **не** запрашивается. Сервис `<service android:name=".AssistantService" android:exported="false" android:foregroundServiceType="microphone" />`; Activity `launchMode="singleTop"`.
+- `AssistantService.kt`:
+  - foreground-сервис с типом `microphone`, запускается только из видимой Activity через `startForegroundService(ACTION_START)` после разрешений `RECORD_AUDIO` и `POST_NOTIFICATIONS`;
+  - в `onStartCommand` сразу создаёт канал `gigaedge_assistant` (importance LOW, без звука/вибрации) и вызывает `startForeground(id=1001, notification, FOREGROUND_SERVICE_TYPE_MICROPHONE)`; уведомление постоянное (`ongoing`, `onlyAlertOnce`, `CATEGORY_SERVICE`) с действием **«Остановить»** (`PendingIntent.getService` → `ACTION_STOP`);
+  - владеет `NativeRuntimeController` (AudioRecord/AudioTrack/native runtime), частичным `WakeLock` `GigaEdge:Assistant` и аудио-фокусом (`AudioFocusRequest`, `AUDIOFOCUS_GAIN`, `USAGE_ASSISTANT`/`CONTENT_TYPE_SPEECH`);
+  - `START_NOT_STICKY`; запуск без `ACTION_START` (в т.ч. null intent после перезапуска процесса) → `stopSelf`; сервис не стартует из boot receiver;
+  - Stop из уведомления или `stopFromUi()`: `teardownEngine()` → `stop()`/`destroy()` runtime, `AudioRecord`/`AudioTrack` освобождаются, `WakeLock` release, `audio focus abandoned`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelf()`;
+  - ошибки: нет `RECORD_AUDIO` → ошибка в UI/уведомлении; ошибка `AudioRecord`/движка (`onEngineError`) → teardown, уведомление «Ошибка: …», сервис ждёт Stop/повторный Start; отказ в аудио-фокусе → ошибка; потеря фокуса `AUDIOFOCUS_LOSS_TRANSIENT` → пауза (`Phase.PAUSED`, микрофон и WakeLock освобождаются, сервис ждёт `AUDIOFOCUS_GAIN` и перезапускает движок); `AUDIOFOCUS_LOSS` → остановка сервиса; `CAN_DUCK` → продолжает слушать;
+  - снимок состояния (`phase`, `error`, `wakeDetected`, `transcript`, `reply`, `tts`, `micLevel`) обновляется только в главном потоке; Activity получает его через `LocalBinder`/`UiListener` и при повторном подключении.
+- `MainActivity.kt`: `bindService` в `onStart`, `unbindService` в `onStop` (сервис в фоне продолжает работать); Start проверяет `RECORD_AUDIO` → `POST_NOTIFICATIONS` (диалог-обоснование) → `startForegroundService`; Stop вызывает `stopFromUi()`; UI синхронизирован с сервисом, добавлено состояние «Пауза: аудио-фокус занят»; диагностика этапа 5 останавливается в `onStop`, но сервис не трогает.
+- `NativeRuntimeController.kt`: все колбэки listener приходят в главный поток (исправлен дефект первого прогона); во время проигрывания TTS и 700 мс после него в native runtime подаётся тишина вместо микрофона (`suppressMicUntilMs`) — защита от повторного срабатывания wake word от собственного ответа; логи `mic input muted during TTS playback` / `mic input restored after TTS playback`.
+- `strings.xml`, `ic_stat_assistant.xml`: строки уведомления/сервиса/ошибок/разрешения уведомлений, иконка уведомления. `build.gradle.kts`: versionCode 4 / versionName 0.4.0.
+- SDK runtime не менялся (этап 7): `libgiga_edge_runtime.so` 38 572 720 байт, SHA-256 `97D981AD57780415417802451490806CC70832B04949F1030CA6BB6FEC04BFC5`.
+
+### 8.2. Сборка APK
+
+- `gradlew.bat assembleDebug` → `BUILD SUCCESSFUL` (`logs/stage-08/gradle-build.log`).
+- APK (после исправления потокового дефекта): **43 105 193 байт**, SHA-256 `A203D5014BEEA2FE7659459262FB8CF432746EB46E791C6A0A18C206A75C6B2D`, versionCode 4 / versionName 0.4.0, `native-code: arm64-v8a`.
+- Разрешения APK: `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `POST_NOTIFICATIONS`, `WAKE_LOCK` (`INTERNET` отсутствует); `AssistantService` `exported=false`, `foregroundServiceType=0x80` (`microphone`) — `logs/stage-08/apk-info.txt`.
+- Библиотеки: `libgiga_edge_runtime.so` 38 572 720, `libc++_shared.so` 1 374 336, `libgigaedge_jni.so` 538 672.
+
+### 8.3. Проверка на POCO (режим полёта)
+
+- **Первый прогон (ошибка найдена и исправлена):** после нажатия Start приложение падало с `CalledFromWrongThreadException: Only the original thread that created a view hierarchy can touch its views` — `NativeRuntimeController.start()` вызывал `listener.onEngineLoading()` синхронно из потока `GigaEdgeAssistantService`, что дёргало UI Activity. Исправлено: `post { listener.onEngineLoading() }`, плюс защита в `updateSnapshot` (перенос в главный поток). Лог падения сохранён: `logs/stage-08/logcat-crash-01.log`.
+- **Запуск и foreground:** `startForeground: id=1001 type=microphone`; `dumpsys activity services`: `isForeground=true foregroundId=1001`, `startRequested=true`, `allowWhileInUsePermissionInFgs=true`; `dumpsys notification`: канал `gigaedge_assistant` importance=2, `android.text=Слушает: ожидание «Гига Ёж»`, действие «Остановить»; `dumpsys power`: `PARTIAL_WAKE_LOCK 'GigaEdge:Assistant'`; `dumpsys audio`: активный `AudioRecord` и фокус `USAGE_ASSISTANT` (`state-running.txt`).
+- **Модель:** готова через ~5,2–5,6 с (раунд 2: 09:10:23.96 → 09:10:29.204; раунд 3: 09:13:00.07 → 09:13:05.705), `engine ready: continuous listening active`, `AudioRecord started: 16000 Hz, mono, PCM16`.
+- **Раунд 2 (`logcat-round-02.log`, `state-after-round-02.txt`, `ui-round-02*.xml/.txt`):** из трёх запланированных фраз сработали 2 (foreground и, по-видимому, фон; одна из фраз не активировала wake word — вероятно, на заблокированном экране; точная причина не установлена). Обе сессии: `session started: activation=word` → `session reply: source=ASSISTANT` (34 и 20 байт) → `AudioTrack started: 24000 Hz` → `mic input muted during TTS playback` → `AudioTrack released` → `mic input restored after TTS playback`, повторных срабатываний нет. Stop из уведомления (`reason=notification_action`): `engine stopped`, `AudioRecord released` (09:11:45.021), `wake lock released` (09:11:45.542), `audio focus abandoned`, `foreground stopped: notification removed`, `service stopped/destroyed`; `dumpsys audio` — `rec stop`; `dumpsys power` — `REL GigaEdge:Assistant`; UI — «Ожидает запуска», «Модель: не загружена», `0/100`.
+- **Раунд 3 (`logcat-round-03.log`, `state-after-round-03.txt`):** проверялись 2 фразы — после Home и на заблокированном экране. Обе сработали: сессия 09:13:11.932 → ответ 09:13:16.256 (`source=ASSISTANT`, 62 байта) → TTS 09:13:16.695–09:13:18.875; сессия 09:13:23.686 → ответ 09:13:26.296 (53 байта) → TTS 09:13:26.748–09:13:29.200; в обоих случаях `mic input muted` → `AudioTrack released` → `mic input restored`, без повторного wake word. Stop из уведомления 09:13:36.353 → `AudioRecord released` 09:13:36.501, `wake lock released` 09:13:36.913, `audio focus abandoned`, `service destroyed`; после теста активных записей и WakeLock нет. Пользователь подтвердил: «все работает».
+- **Падения:** в раундах 2–3 `FATAL EXCEPTION`/`Fatal signal`/tombstone нет.
+- **Сеть/MCP:** APK не содержит разрешения `INTERNET`; в runtime и приложении нет сетевого кода/MCP/HA; скан 76 строк логов приложения по `mcp|http|https|okhttp|curl|socket|connect(|InetAddress|URLConnection|Home Assistant|ha_` дал 2 совпадения — только текст сообщения `no MCP, no tools` (`no-network-check.txt`); режим полёта включён, `Active default network: none`.
+- **Не выполнено на устройстве:** длительный тест 30–60 минут (расход батареи/нагрев) и Stop кнопкой «Остановить» в приложении — пропущены по решению пользователя (он попросил перейти к следующему этапу). Обработка потери аудио-фокуса, отказ разрешений и ошибки `AudioRecord` проверены по коду/конфигурации, не на устройстве.
+
+### Критерий завершения этапа 8
+
+- Wake word распознаётся после сворачивания приложения и при выключенном экране (подтверждено логами и TTS), постоянное уведомление и foreground-сервис типа `microphone` работают, Stop из уведомления корректно освобождает микрофон, `WakeLock`, аудио-фокус и уничтожает runtime. **Функциональная часть критерия выполнена.** Длительный тест 30–60 минут (нагрев/батарея) и Stop из приложения **не выполнялись** по решению пользователя — критерий в этой части не закрыт.
+
 ### Следующий шаг
 
-- Этап 8: расширение сценариев использования — по инструкции (`GigaEdge_POCO_M4_Pro_OpenCode_Windows_RU.md`, раздел «Этап 8»): Android Foreground Service и дальнейшее развитие приложения без подключения Home Assistant/MCP до этапов 9–10.
+- Этап 9 (необязательный): тестовый MCP на виртуальном доме — исследовать `example/offline_assistant/virtual_house`, определить transport/endpoint и возможность запуска на Windows, добавить в приложение отдельную настройку Test MCP URL с явным включением, без Home Assistant и реальных устройств.

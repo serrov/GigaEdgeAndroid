@@ -15,12 +15,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Управляет нативным runtime Giga Edge и Android-аудио (этап 6).
+ * Управляет нативным runtime Giga Edge и Android-аудио (этап 8: работает внутри AssistantService).
  *
  * Kotlin владеет AudioRecord/AudioTrack, нативная часть владеет графами SDK:
  *   микрофон -> PCM16 16 кГц -> nativePushAudio (тик 50 мс);
  *   nativePollTtsAudio -> PCM16 -> AudioTrack;
  *   nativePollEvent -> распознанный текст / ответ / wake word.
+ *
+ * Пока проигрывается ответ TTS, в native runtime подаётся тишина вместо микрофона,
+ * чтобы собственный голос ассистента не вызвал повторное срабатывание wake word.
  *
  * Остановка сначала освобождает микрофон и динамик, затем уничтожает native runtime.
  */
@@ -64,6 +67,10 @@ class NativeRuntimeController(private val listener: Listener) {
     @Volatile
     private var activeTrack: AudioTrack? = null
 
+    /** До этого момента (elapsedRealtime) микрофон в native runtime заменяется тишиной. */
+    @Volatile
+    private var suppressMicUntilMs = 0L
+
     private var micThread: Thread? = null
     private var ttsThread: Thread? = null
     private var eventThread: Thread? = null
@@ -80,7 +87,9 @@ class NativeRuntimeController(private val listener: Listener) {
             state = State.LOADING
             cancelRequested = false
         }
-        listener.onEngineLoading()
+        // start() может вызываться из фонового потока сервиса: все колбэки listener
+        // должны приходить только в главный поток.
+        post { listener.onEngineLoading() }
 
         Thread({ loadAndRun(modelDir) }, "GigaEdgeEngineLoad").apply {
             isDaemon = true
@@ -221,10 +230,12 @@ class NativeRuntimeController(private val listener: Listener) {
             Log.i(TAG, "AudioRecord started: 16000 Hz, mono, PCM16")
 
             val chunk = ShortArray(CHUNK_SAMPLES)
+            val silence = ShortArray(CHUNK_SAMPLES)
             var filled = 0
             var lastLevelMs = 0L
             var sumSquares = 0.0
             var counted = 0
+            var micMutedLogged = false
 
             while (running && handle == engineHandle) {
                 val read = record.read(chunk, filled, chunk.size - filled, AudioRecord.READ_BLOCKING)
@@ -251,7 +262,19 @@ class NativeRuntimeController(private val listener: Listener) {
                 }
 
                 if (filled == chunk.size) {
-                    NativeEngine.nativePushAudio(engineHandle, chunk, chunk.size)
+                    if (SystemClock.elapsedRealtime() < suppressMicUntilMs) {
+                        if (!micMutedLogged) {
+                            micMutedLogged = true
+                            Log.i(TAG, "mic input muted during TTS playback")
+                        }
+                        NativeEngine.nativePushAudio(engineHandle, silence, silence.size)
+                    } else {
+                        if (micMutedLogged) {
+                            micMutedLogged = false
+                            Log.i(TAG, "mic input restored after TTS playback")
+                        }
+                        NativeEngine.nativePushAudio(engineHandle, chunk, chunk.size)
+                    }
                     filled = 0
                 }
             }
@@ -288,6 +311,10 @@ class NativeRuntimeController(private val listener: Listener) {
                         releaseTrack(track)
                         track = null
                         trackRate = 0
+                        suppressMicUntilMs = maxOf(
+                            suppressMicUntilMs,
+                            SystemClock.elapsedRealtime() + TTS_MIC_MUTE_GRACE_MS
+                        )
                         post { listener.onTtsStopped() }
                     }
                     continue
@@ -307,7 +334,9 @@ class NativeRuntimeController(private val listener: Listener) {
                     post { listener.onTtsStarted(rate) }
                 }
 
-                lastDataAt = SystemClock.elapsedRealtime()
+                val nowMs = SystemClock.elapsedRealtime()
+                lastDataAt = nowMs
+                suppressMicUntilMs = maxOf(suppressMicUntilMs, nowMs + TTS_MIC_MUTE_MS)
                 var offset = 0
                 while (offset < pcm.size && running && handle == engineHandle) {
                     val written = track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_BLOCKING)
@@ -324,7 +353,13 @@ class NativeRuntimeController(private val listener: Listener) {
             }
         } finally {
             releaseTrack(track)
-            if (track != null) post { listener.onTtsStopped() }
+            if (track != null) {
+                suppressMicUntilMs = maxOf(
+                    suppressMicUntilMs,
+                    SystemClock.elapsedRealtime() + TTS_MIC_MUTE_GRACE_MS
+                )
+                post { listener.onTtsStopped() }
+            }
         }
     }
 
@@ -498,6 +533,8 @@ class NativeRuntimeController(private val listener: Listener) {
         private const val TTS_DEFAULT_RATE = 24_000
         private const val TTS_POLL_TIMEOUT_MS = 200
         private const val TTS_IDLE_RELEASE_MS = 400L
+        private const val TTS_MIC_MUTE_MS = 700L
+        private const val TTS_MIC_MUTE_GRACE_MS = 700L
         private const val EVENT_POLL_INTERVAL_MS = 50L
         private const val LEVEL_INTERVAL_MS = 100L
         private const val THREAD_JOIN_TIMEOUT_MS = 1_500L
