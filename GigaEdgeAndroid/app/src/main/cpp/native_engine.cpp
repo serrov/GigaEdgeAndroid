@@ -1,7 +1,10 @@
-// Stage 6 JNI bridge between the Android app and the local Giga Edge SDK.
+// Stage 7 JNI bridge between the Android app and the local Giga Edge SDK.
 //
 // The Kotlin side owns AudioRecord/AudioTrack. This file owns the graph runtimes:
-//   * core + spotter + offline_assistant + asr + eou + tts (no LLM, no MCP, no HTTP);
+//   * core + spotter + offline_assistant + asr + eou + tts + function_calling (local LLM dialogue, llama.cpp);
+//   * no MCP, no Home Assistant, no HTTP transport (those modules are not linked into the shared runtime);
+//   * the function_calling part uses the Stage 7 override config (config.local_dialogue.yaml): a plain
+//     text request without scene/tools; any tool call emitted by the model is turned into an error and never runs;
 //   * PCM16 16 kHz chunks are converted to float and pushed as one 50 ms tick;
 //   * the recognized text and the session reply are exposed as polled events;
 //   * TTS audio (SynthesizedAudio) is converted to PCM16 and exposed as polled chunks.
@@ -109,6 +112,8 @@ struct UiEvent {
   std::string text;
 };
 
+const char* SessionSourceName(AssistantSessionEvent::Source source);
+
 struct TtsChunk {
   std::vector<int16_t> pcm;
   int sample_rate = 0;
@@ -156,19 +161,41 @@ public:
     core.versions.emplace("core", SubmodelVersion{core_config});
 
     std::vector<RuntimePart> parts;
-    const char* const part_ids[] = {"spotter", "offline_assistant", "asr", "eou", "tts"};
+    const char* const part_ids[] = {"spotter", "offline_assistant", "asr", "eou", "tts", "function_calling"};
     bool has_tts = false;
+    bool has_function_calling = false;
     for (const char* part_id : part_ids) {
       const auto part_dir = root / part_id;
       if (!std::filesystem::is_directory(part_dir)) {
+        if (std::string(part_id) == "function_calling") {
+          throw std::runtime_error(
+            "function_calling part is missing in the model directory: push GigaEdge-LLM function_calling/* "
+            "(ai-sage/GigaEdge-LLM) to files/model/function_calling"
+          );
+        }
         LOGI("part %s is missing and is skipped", part_id);
         continue;
       }
       if (std::string(part_id) == "tts") {
         has_tts = true;
       }
-      parts.push_back(ReadPartMeta(part_dir, part_id));
-      LOGI("part %s registered", part_id);
+      RuntimePart part = ReadPartMeta(part_dir, part_id);
+      if (std::string(part_id) == "function_calling") {
+        // Stage 7 local no-tools dialogue override. The upstream config.yaml of the part is the Home Assistant /
+        // MCP function-calling graph and is intentionally not loaded (the mcp modules are not even built).
+        const auto override_config = part_dir / "model" / "config.local_dialogue.yaml";
+        if (!std::filesystem::exists(override_config)) {
+          throw std::runtime_error(
+            "function_calling override config is missing: function_calling/model/config.local_dialogue.yaml"
+          );
+        }
+        part.versions["function_calling"] = SubmodelVersion{"config.local_dialogue.yaml"};
+        has_function_calling = true;
+        LOGI("part function_calling registered (Stage 7 local dialogue, config.local_dialogue.yaml)");
+      } else {
+        LOGI("part %s registered", part_id);
+      }
+      parts.push_back(std::move(part));
     }
 
     std::unordered_set<std::string> features = {"offline_assistant"};
@@ -180,7 +207,7 @@ public:
     const UpdateAction action = manager_->InitialUpdateState();
     for (const auto& version : action.inactive_versions) {
       LOGI("version is inactive: %s", version.c_str());
-      if (version == "asr" || version == "eou" || version == "tts") {
+      if (version == "asr" || version == "eou" || version == "tts" || version == "function_calling") {
         throw std::runtime_error("required model version failed to load: " + version);
       }
     }
@@ -208,8 +235,16 @@ public:
       {}, "assistant_session", [this](const AssistantSessionEvents& events, const std::any&) {
         for (const auto& event : events) {
           if (event.kind == AssistantSessionEvent::Kind::STARTED) {
+            LOGI("session started: activation=%s", event.manual ? "manual" : "word");
             PushEvent("wake", event.manual ? "manual" : "word");
           } else {
+            // Reply text stays in the UI; the log records only its origin and size.
+            LOGI(
+              "session reply: source=%s reason='%s' text_bytes=%zu",
+              SessionSourceName(event.source),
+              event.reason.c_str(),
+              event.text.size()
+            );
             PushEvent("reply", event.text);
           }
         }
@@ -233,7 +268,11 @@ public:
       );
     }
 
-    LOGI("model is ready: parts registered, tts=%d", has_tts ? 1 : 0);
+    LOGI(
+      "model is ready: parts registered, tts=%d, function_calling=%d (local dialogue, no MCP, no tools)",
+      has_tts ? 1 : 0,
+      has_function_calling ? 1 : 0
+    );
   }
 
   void Start() {
@@ -362,6 +401,22 @@ private:
 
 Engine* FromHandle(jlong handle) {
   return reinterpret_cast<Engine*>(static_cast<intptr_t>(handle));
+}
+
+const char* SessionSourceName(AssistantSessionEvent::Source source) {
+  switch (source) {
+    case AssistantSessionEvent::Source::NONE:
+      return "NONE";
+    case AssistantSessionEvent::Source::RULES:
+      return "RULES";
+    case AssistantSessionEvent::Source::ASSISTANT:
+      return "ASSISTANT";
+    case AssistantSessionEvent::Source::FALLBACK_RULES:
+      return "FALLBACK_RULES";
+    case AssistantSessionEvent::Source::FALLBACK_TEXT:
+      return "FALLBACK_TEXT";
+  }
+  return "UNKNOWN";
 }
 
 void ThrowJava(JNIEnv* env, const std::string& message) {

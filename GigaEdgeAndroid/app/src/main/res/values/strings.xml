@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Giga Edge</string>
-    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4 и синтез ответа. Home Assistant, MCP и сеть на этом этапе не используются.</string>
+    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM без инструментов и синтез ответа. Home Assistant, MCP и сеть на этом этапе не используются.</string>
     <string name="state_caption">Состояние движка</string>
     <string name="state_idle">Ожидает запуска</string>
     <string name="state_loading">Загрузка модели…</string>

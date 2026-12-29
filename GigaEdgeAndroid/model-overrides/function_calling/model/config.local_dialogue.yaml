@@ -1,0 +1,172 @@
+# Stage 7: local text dialogue without tools, without a scene and without MCP.
+#
+# This file overrides model/config.yaml of the `function_calling` part of GigaEdge-LLM
+# (ai-sage/GigaEdge-LLM, part function_calling). The upstream graph is bound to the MCP
+# environment and Home Assistant (mcp_*, ha_* nodes). This graph keeps the same submodel
+# contract (inputs text, dialogue_reset, cancel, follow_up, speech_synthesized, gender,
+# pronoun; output assistant_result) but needs only the local `llm` module:
+#   text -> user_query_from_text -> dialogue_request_builder (no scene, no tools)
+#        -> llm_generate (llama.cpp, function_calling.gguf, compact chat template)
+#        -> stream_to_assistant_result -> tool_loop_guard -> dialogue_state_update
+#        -> assistant_result_relay -> assistant_result
+#
+# No device/service/HTTP node exists in this graph. If the model still emits a compact
+# tool call, compact_tool_call_v1 parses it and tool_loop_guard (max_tool_rounds: 0)
+# turns it into an ERROR result, so nothing is executed; assistant_session then speaks
+# its fallback text. Only a plain-text model reply reaches the user.
+version: function_calling.local_dialogue.1.0.0
+lib_version: 1.35
+
+model_environments:
+  llm_pool:
+    type: thread_pool
+    thread_pool:
+      threads_count: 1
+      thread_name_prefix: llm/
+
+nodes:
+  - name: user_query_from_text
+    type: user_query_from_text
+    inputs:
+      text: text
+    outputs:
+      user_query: user_query
+    params:
+      request_id_prefix: "local-llm-request-"
+
+  # Plain dialogue request: only the system message (empty, as in the model's chat_template.jinja)
+  # and the user message. No scene_snapshot, no tool_specs, no tool_result inputs are wired.
+  - name: request
+    type: dialogue_request_builder
+    inputs:
+      dialogue_reset: dialogue_reset
+      user_query: user_query
+      follow_up: follow_up
+      dialogue_history: dialogue_history
+    outputs:
+      assistant_request: assistant_request
+    params:
+      system_prompt: ""
+      include_scene: false
+      include_history: true
+      max_history_turns: 0
+
+  - name: llm
+    type: llm_generate
+    inputs:
+      assistant_request: assistant_request
+      dialogue_reset: dialogue_reset
+      cancel: cancel
+    outputs:
+      stream_chunk: model_stream_chunk
+    params:
+      on_new_request: replace
+      # Background inference: audio ticks, wake word and session timers are not blocked while the model runs.
+      inference_strategy:
+        type: wait_till_inferring
+        thread_pool_name: llm_pool
+      # Role markup of GigaEdge-LLM (see chat_template.jinja and the README of the model).
+      template:
+        system: {prefix: "system<|role_sep|>\n", suffix: "<|message_sep|>\n\n"}
+        scene: {prefix: "", suffix: "<sep>"}
+        user: {prefix: "user<|role_sep|>\n", suffix: "<|message_sep|>\n\n"}
+        assistant: {prefix: "assistant<|role_sep|>\n", suffix: "<|message_sep|>\n\n"}
+        tool: {prefix: "function results<|role_sep|>\n", suffix: "<|message_sep|>\n\n"}
+        generation_prefix: "assistant<|role_sep|>\n"
+        render_empty_system: true
+        render_empty_scene: true
+        scene_in_user: true
+      # The model was trained to emit compact tool calls for smart-home requests. They are parsed only to be
+      # blocked below; there is no executor and no tool catalog in this graph.
+      tool_call_parser:
+        name: compact_tool_call_v1
+        parallel_tool_calls: true
+        start_function_call_token: "<start_function_call>"
+        function_token_prefixes: ["<f_", "<function_"]
+        arg_separator: "<arg_sep>"
+        stop_markers:
+          - "</s>"
+          - "<|message_sep|>"
+        arg_formats:
+          device: {tag_prefixes: ["d_"], indexed: true}
+          parameter: {tag_prefixes: ["p_rw_", "p_ro_"]}
+          delta: {type: string}
+        function_specs:
+          - name: "set_device_parameter"
+            token: "<f_set_device_parameter>"
+            args: [{name: device_id, format: device}, {name: parameter_name, format: parameter}, value]
+          - name: "get_device_parameter"
+            token: "<f_get_device_parameter>"
+            args: [{name: device_id, format: device}, {name: parameter_name, format: parameter}]
+          - name: "relative_change"
+            token: "<f_relative_change>"
+            args: [{name: device_id, format: device}, {name: parameter_name, format: parameter}, {name: value, format: delta}]
+          - name: "copy_device_parameter"
+            token: "<f_copy_device_parameter>"
+            args: [{name: source_device_id, format: device}, {name: device_id, format: device}, {name: parameter_name, format: parameter}]
+      max_new_tokens: 256
+      prefill_chunk_tokens: 128
+      # Logs timing/token counts and a short preview of the generated reply (no prompt, no audio). Useful for
+      # Stage 7 verification; set false to silence the [llm_timing] lines in logcat.
+      local_debug_enabled: true
+      debug_dump_prompt: false
+      # Parameters are those of the upstream function_calling part (verified on the POCO M4 Pro).
+      llm_interpreter_params:
+        model_path: function_calling.gguf
+        stop_sequence: "<|message_sep|>\n\n"
+        n_ctx: 3072
+        n_batch: 128
+        n_threads: 3
+        n_threads_batch: 3
+        flash_attn: true
+        use_mmap: false
+        use_mlock: false
+        swa_full: true
+        mtp_draft_max: 3
+        temp: 0.0
+        top_p: 1.0
+
+  - name: result
+    type: stream_to_assistant_result
+    inputs:
+      stream_chunk: model_stream_chunk
+    outputs:
+      assistant_result: assistant_result_raw
+
+  # No tools exist in this mode. max_tool_rounds: 0 with parallel_tool_calls: false turns any parsed tool call
+  # into an ERROR without tool_calls/text, so it cannot leave the graph and is never executed.
+  - name: guard
+    type: tool_loop_guard
+    inputs:
+      dialogue_reset: dialogue_reset
+      assistant_result: assistant_result_raw
+      user_query: user_query
+    outputs:
+      assistant_result: guarded_result
+    params:
+      max_tool_rounds: 0
+      parallel_tool_calls: false
+      break_on_repeated_call: false
+      local_debug_enabled: true
+
+  - name: history
+    type: dialogue_state_update
+    inputs:
+      previous_history: dialogue_history
+      user_query: user_query
+      assistant_result: guarded_result
+      dialogue_reset: dialogue_reset
+      cancel: cancel
+    outputs:
+      dialogue_history: dialogue_history
+    params:
+      max_turns: 4
+      trim_to_turns: 2
+      drop_truncated_reply: true
+
+  - name: publish_assistant_result
+    type: assistant_result_relay
+    inputs:
+      input: guarded_result
+    outputs:
+      assistant_result: assistant_result

@@ -390,6 +390,67 @@
 
 - На телефоне локально загружается voice-модель, срабатывает wake word «Гига Ёж», речь распознаётся и TTS воспроизводится через `AudioTrack`; stop/destroy освобождают аудиоресурсы и runtime; сеть, Home Assistant, MCP и LLM не используются. **Критерий выполнен.**
 
+## Этап 7 — Локальная LLM для ответов без MCP и tool calls
+
+- **Дата:** 2026-12-29
+- **Статус:** выполнен ✅
+- **Проект:** `C:\dev\giga-edge-workspace\GigaEdgeAndroid`
+- **Устройство:** POCO M4 Pro 4G `2201117PG` (codename `fleur`), серийник `<serial>`, Android 13 / API 33, `arm64-v8a`, HyperOS `OS1.0.8.0.TKERUXM`
+- **Сеть:** режим полёта включён (`airplane_mode_on=1`, `wifi_on=3`, `bluetooth_on=2`, `Active default network: none`)
+
+### 7.1. Исследование модели и ответы на 4 вопроса
+
+Материалы `ai-sage/GigaEdge-LLM` сохранены в `logs/stage-07/hf/`: `README.md`, `chat_template.jinja`, `config.json`, `generation_config.json`, `special_tokens_map.json`, `tokenizer_config.json`, `function_calling/meta.json`, `function_calling/model/config.yaml`, `function_calling/model/function_calling.gguf` (90 568 288 байт, LFS SHA-256 `e2b6ee35d856ef5f2f53a1497895e09e95c6b0c3b7ae3e98b05b9c61eaf0bc28`, full-Q4_0).
+
+1. **Какой prompt/chat template используется моделью?**
+   - Модель: 129.3M AR + 4 MTP-головы, Qwen3-стиль, 18 слоёв (15 SWA с окном 128 + 3 full), vocab 8 448, контекст 4 096; GGUF требует пропатченного llama.cpp (послойный Qwen3 SWA, урезанный `gpt-4o` pre-tokenizer, fused MTP speculative decoding) — он уже собран в Android-зависимостях SDK.
+   - `chat_template.jinja`: BOS; если первое сообщение не `system`, добавляется пустой `system<|role_sep|>\n<|message_sep|>\n\n`; каждое сообщение рендерится как `<role><|role_sep|>\n<content><|message_sep|>\n\n`; роли `system`, `user`, `assistant` (и `model`), `function results` для tool-ответов; промпт генерации `assistant<|role_sep|>\n`; сцена (если есть) ставится в начало первого `user`-сообщения перед `<sep>`.
+   - Без сцены шаблон даёт `system<|role_sep|>\n<|message_sep|>\n\nuser<|role_sep|>\n<text><|message_sep|>\n\nassistant<|role_sep|>\n`; именно это рендерит `llm_generate` с `render_empty_system: true`, `scene_in_user: true` и `stop_sequence: "<|message_sep|>\n\n"`.
+
+2. **Может ли user text дать plain text response без scene/tools?**
+   - Да, на практике. Модель обучена как function-calling для умного дома (README прямо ограничивает область: музыка, таймеры, дата/время исключены и отклоняются), но шаблон принимает обычное `user`-сообщение.
+   - На POCO в режиме полёта с графом этапа 7 (без сцены, инструментов и MCP/HA) **7 из 7 произнесённых фраз** дали непустой текстовый ответ модели: `session reply: source=ASSISTANT reason='' text_bytes=...` (11–101 байт), каждый ответ озвучен TTS.
+   - Зафиксированный пример (UI `ui-run-01-texts.txt`): распознано «включи свет в спальне.», ответ «У вас нет света в спальне среди подключённых устройств.».
+   - Ограничение: это не универсальный ассистент; фразы вне домена могут быть отклонены или получат короткий ограниченный текст. Echo-заглушки нет: `source=ASSISTANT` — ответ локальной GGUF-модели; при ошибке/tool call срабатывает fallback-текст сессии.
+
+3. **Какие SDK nodes/configs нужны для локального dialogue?**
+   - Модули: `llm` (llama.cpp, `llm_generate`) и `function_calling` (только `compact_tool_call_parser`/`compact_tool_result`) + модули этапа 6; `LLAMA_CPP_ENABLED=ON`; без `mcp`, `mcp_http`, `smart_home_ha`, `web`, `web_transport_curl`.
+   - Граф `GigaEdgeAndroid/model-overrides/function_calling/model/config.local_dialogue.yaml`:
+     `user_query_from_text` (`text` → `user_query`) → `dialogue_request_builder` (входы `user_query`, `dialogue_history`, `dialogue_reset`, `follow_up`; `system_prompt: ""`, `include_scene: false`, `include_history: true`; без `scene_snapshot`/`tool_specs`/`tool_result`) → `llm_generate` (`function_calling.gguf`, `n_ctx: 3072`, `n_batch: 128`, `n_threads: 3`, `n_threads_batch: 3`, `flash_attn: true`, `use_mmap: false`, `swa_full: true`, `mtp_draft_max: 3`, `temp: 0.0`, `top_p: 1.0`, `max_new_tokens: 256`, `prefill_chunk_tokens: 128`; `inference_strategy: wait_till_inferring` + `model_environments.llm_pool` `thread_pool` 1 поток; `tool_call_parser: compact_tool_call_v1` с `function_specs` на 4 компактных вызова) → `stream_to_assistant_result` → `tool_loop_guard` (`max_tool_rounds: 0`, `parallel_tool_calls: false`) → `dialogue_state_update` (`max_turns: 4`, `trim_to_turns: 2`, `drop_truncated_reply: true`) → `assistant_result_relay` (`assistant_result`).
+   - Контракт субмодели сохранён: входы `text`, `dialogue_reset`, `cancel`, `follow_up`, `speech_synthesized`, `gender`, `pronoun`; выход `assistant_result`. `offline_assistant` запрашивает версию `function_calling` для фичи `offline_assistant` (recursive), поэтому новых фич клиента не нужно.
+   - `native_engine.cpp` при загрузке части `function_calling` подменяет версию `function_calling` на `config.local_dialogue.yaml`; upstream `config.yaml` (граф HA/MCP) не загружается. Любой распознанный tool call `tool_loop_guard` превращает в `ERROR` с очищенными `tool_calls`/`text`; исполнителя нет, команда не выполняется, `assistant_session` говорит fallback-текст.
+
+4. **Возможен ли локальный in-memory mock tool catalog без сети?**
+   - Технически да, на уровне графа SDK: `dialogue_request_builder` принимает `scene_snapshot` и `tool_specs` как обычные данные, а `tool_result` может подать локальный узел; сеть для этого не нужна. Но готового mock-исполнителя в SDK нет: модуль `function_calling` даёт только парсер/конвертер, а upstream-граф завязан на `mcp_*`/`ha_*` и окружение `mcp`.
+   - Решение этапа 7: mock-каталог **не реализован** и не подключался (только парсер + защитный `tool_loop_guard`). Для реального управления устройствами он всё равно непригоден — это был бы только тестовый режим.
+
+### 7.2. Сборка SDK shared runtime и APK
+
+- Добавлен пресет `giga-edge-sdk/cmake/presets/stage7.cmake`: модули `assistant_core common events features function_calling llm model personalization spotter synthesis_text tts`; `TFLITE_ENABLED=ON`, `ONNXRUNTIME_ENABLED=ON`, `USE_VITS_BACKEND=ON`, `LLAMA_CPP_ENABLED=ON`; `mcp`, `mcp_http`, `smart_home_ha`, `web`, `web_transport_curl` не собираются (stub).
+- Сборка: `./tools/scripts/build_giga_edge.sh --target-os android_arm64 --ndk-root "$ANDROID_NDK_HOME" --android-api 31 --preset stage7 --skip-tests --jobs 4 --build-giga-edge-only --giga-edge-args "-DCOMPILE_SHARED_RUNTIME=ON -DGIGA_EDGE_STRIP_NODE_DOCS=ON"` (`logs/stage-07/build-shared-runtime.sh/.log`), `llvm-strip --strip-unneeded` → `install/lib/libgiga_edge_runtime.so`.
+- Runtime stripped: **38 572 720 байт**, SHA-256 `97D981AD57780415417802451490806CC70832B04949F1030CA6BB6FEC04BFC5`; `DT_NEEDED`: `libm`, `libdl`, `liblog`, `libz`, `libc++_shared`, `libc` (сетевых библиотек нет).
+- `native_engine.cpp`: добавлена часть `function_calling` (обязательна; при отсутствии — ошибка с подсказкой), override-конфиг, логи `session started`/`session reply` (только источник, причина и длина текста — без текста ответа), лог `model is ready: ... function_calling=1 (local dialogue, no MCP, no tools)`.
+- `strings.xml`: подзаголовок обновлён под локальную LLM без инструментов; `build.gradle.kts`: versionCode 3 / versionName 0.3.0.
+- APK: **42 947 057 байт**, SHA-256 `5A596A34BDED06A98D65FD2E5547B5BBC795DD774376383EE7BCEAD466194974`, versionCode 3 / 0.3.0, `native-code: arm64-v8a`; библиотеки: `libgiga_edge_runtime.so` (38 572 720), `libc++_shared.so` (1 374 336), `libgigaedge_jni.so` (538 672); разрешения: только `RECORD_AUDIO` (`logs/stage-07/apk-info.txt`, `runtime-info.txt`).
+- Модель `ai-sage/GigaEdge-LLM/function_calling` выгружена в `files/model/function_calling` (86 МиБ, 4 файла: `meta.json`, `model/config.yaml`, `model/config.local_dialogue.yaml`, `model/function_calling.gguf`); всего на устройстве 604 МиБ, 80 файлов (`logs/stage-07/model-push.log`, `device-check.txt`).
+
+### 7.3. Проверка на POCO (режим полёта)
+
+- Режим полёта включён: `airplane_mode_on=1`, `Active default network: none`.
+- Загрузка модели с LLM: ~6.5 с; `part function_calling registered (Stage 7 local dialogue, config.local_dialogue.yaml)`, `model is ready: parts registered, tts=1, function_calling=1 (local dialogue, no MCP, no tools)`, `engine started`.
+- **Wake word и ASR:** все 7 сессий `session started: activation=word`; UI `Услышано слово активации`; распознанные фразы видны в UI, например «включи свет в спальне.» и «который час?».
+- **Локальная LLM:** 7/7 ответов `session reply: source=ASSISTANT reason='' text_bytes=...` (11, 39, 50, 62, 64, 67, 101 байт) за ~1.9–2.8 с (одна сессия 9.7 с — ожидание EOU/тишины); ответы без сети, локально из `function_calling.gguf`.
+- **TTS:** после каждого ответа `AudioTrack started: 24000 Hz, mono, PCM16` → `AudioTrack released`; звук слышен.
+- **Безопасность умного дома:** на «включи свет в спальне» модель ответила текстом «У вас нет света в спальне среди подключённых устройств.» — tool call не сформирован, ничего не выполнено; MCP/HA/HTTP-модулей в runtime нет.
+- **Stop:** `engine stopped` → `AudioRecord released`; UI `Ожидает запуска`, `Модель: не загружена`, уровень `0/100`; активных записей в `dumpsys audio` нет.
+- **Отсутствие сети/MCP:** в logcat приложения (pid 22646, 140 строк) 0 совпадений по `mcp|http|https|okhttp|curl|socket|connect|InetAddress|URLConnection|Home Assistant|ha_`; `dumpsys package` — только `RECORD_AUDIO`; `DT_NEEDED` runtime без сетевых библиотек; в пресете и графе нет MCP/HA узлов.
+- **Падения:** `FATAL EXCEPTION`/`Fatal signal`/tombstone нет.
+- **Доказательства:** `logs/stage-07/verify-summary.md`, `apk-info.txt`, `device-check.txt`, `package-permissions.txt`, `runtime-info.txt`, `no-network-check.txt`, `logcat-app-pid-22646.log`, `gigage-events.txt`, `audio-state-after-tests.txt`, `build-shared-runtime.sh/.log`, `model-push.log`, `gradle-build.log`, `logcat-run-01.log`, `logcat-run-02.log`, `ui-run-01.xml/.txt`, `ui-run-02.xml/.txt`, `libgiga_edge_runtime.stripped.so`, `hf/`.
+
+### Критерий завершения этапа 7
+
+- Модель `GigaEdge-LLM` загружается локально и обрабатывает запрос без сети (режим полёта), wake word работает, речь распознаётся, ответ генерируется локальной LLM и озвучивается через TTS; команды умного дома не выполняются, MCP/Home Assistant/HTTP не используются; fallback на случай tool call/ошибки сохранён; результаты исследования и ограничения задокументированы честно. **Критерий выполнен.**
+
 ### Следующий шаг
 
-- Этап 7: подключить локальную LLM (`GigaEdge-LLM`) для генерации ответов без MCP/tool calls — изучить prompt/chat template, конфигурацию `function_calling`, режим plain text dialogue; сохранить рабочие wake word, ASR и TTS.
+- Этап 8: расширение сценариев использования — по инструкции (`GigaEdge_POCO_M4_Pro_OpenCode_Windows_RU.md`, раздел «Этап 8»): Android Foreground Service и дальнейшее развитие приложения без подключения Home Assistant/MCP до этапов 9–10.
