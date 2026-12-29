@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Этап 9: локальный микрофон, foreground-сервис типа microphone и WakeLock.
-         INTERNET нужен только для явно включённой настройки Test MCP: подключение к
-         тестовому virtual_house по LAN (http://LAN-IP:8124/api/mcp/assist, без токена).
-         Пока Test MCP выключен (по умолчанию), сеть не используется; Home Assistant не подключён.
-         usesCleartextTraffic разрешён только ради локального тестового http-URL. -->
+    <!-- Этап 10: локальный микрофон, foreground-сервис типа microphone и WakeLock.
+         INTERNET нужен только для явно включённых MCP-режимов: Test MCP (тестовый
+         virtual_house по LAN, без токена) или Home Assistant MCP (https://<host>/api/mcp/assist,
+         Long-Lived Access Token в заголовке Authorization; токен шифруется Android Keystore).
+         По умолчанию оба режима выключены — сеть не используется.
+         usesCleartextTraffic разрешён только ради локального тестового http-URL и http HA в LAN. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -32,6 +33,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".HomeAssistantSettingsActivity"
+            android:exported="false"
+            android:label="@string/ha_settings_label"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".AssistantService"

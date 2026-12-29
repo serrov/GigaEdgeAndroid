@@ -1,7 +1,7 @@
 package com.gigaedge.android
 
 /**
- * JNI-обёртка над локальным Giga Edge SDK (этап 9).
+ * JNI-обёртка над локальным Giga Edge SDK (этап 10).
  *
  * Загружает `libgigaedge_jni.so`; сам SDK приходит как `libgiga_edge_runtime.so`
  * и `libc++_shared.so` в том же APK.
@@ -14,11 +14,23 @@ internal object NativeEngine {
 
     /**
      * Загружает модель из app-private storage. Возвращает 0 при ошибке.
-     * [testMcpUrl] пустой — локальный диалог без инструментов и сети (этап 7);
-     * непустой — Stage 9 Test MCP: граф Home Assistant adapter и подключение к
-     * указанному тестовому endpoint (virtual_house) по Streamable HTTP.
+     * Все URL пустые — локальный диалог без инструментов и сети (этап 7).
+     * [testMcpUrl] непустой — Stage 9 Test MCP (virtual_house, без токена).
+     * [haUrl] + [haToken] непустые — Stage 10 Home Assistant MCP: upstream-граф и
+     * подключение по Streamable HTTP с заголовком Authorization: Bearer <token>;
+     * [caInfoPath] — путь к PEM CA bundle для HTTPS. Test MCP и Home Assistant
+     * одновременно включать нельзя (проверяется и здесь, и в Kotlin).
      */
-    external fun nativeCreate(modelDir: String, testMcpUrl: String): Long
+    external fun nativeCreate(
+        modelDir: String,
+        testMcpUrl: String,
+        haUrl: String,
+        haToken: String,
+        caInfoPath: String
+    ): Long
+
+    /** Техническая сводка интеграции (JSON: mode, endpoint, connected, server, tools, entities, error). Без токена. */
+    external fun nativeIntegrationInfo(handle: Long): String
 
     external fun nativeLastError(): String
 

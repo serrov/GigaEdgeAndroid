@@ -15,11 +15,14 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Управляет нативным runtime Giga Edge и Android-аудио (этап 9: работает внутри AssistantService).
+ * Управляет нативным runtime Giga Edge и Android-аудио (этап 10: работает внутри AssistantService).
  *
- * [start] принимает необязательный Test MCP URL (этап 9): пустая строка — локальный
- * диалог этапа 7 без инструментов и сети; непустая — подключение к тестовому MCP
- * (virtual_house) по LAN, только если пользователь явно включил его в настройке.
+ * [start] принимает параметры режима интеграции:
+ *   * все пустые — локальный диалог этапа 7 без инструментов и сети;
+ *   * [testMcpUrl] непустой — Stage 9 Test MCP (virtual_house) по LAN, без токена;
+ *   * [haUrl], [haToken], [caInfoPath] непустые — Stage 10 Home Assistant MCP
+ *     (токен уходит только в native и дальше в заголовок Authorization; в логи не пишется).
+ * Test MCP и Home Assistant взаимоисключающие (проверяется в сервисе и native).
  *
  * Kotlin владеет AudioRecord/AudioTrack, нативная часть владеет графами SDK:
  *   микрофон -> PCM16 16 кГц -> nativePushAudio (тик 50 мс);
@@ -85,7 +88,13 @@ class NativeRuntimeController(private val listener: Listener) {
     val isLoading: Boolean
         get() = state == State.LOADING
 
-    fun start(modelDir: String, testMcpUrl: String = "") {
+    fun start(
+        modelDir: String,
+        testMcpUrl: String = "",
+        haUrl: String = "",
+        haToken: String = "",
+        caInfoPath: String = ""
+    ) {
         synchronized(lock) {
             if (state != State.IDLE) return
             state = State.LOADING
@@ -96,13 +105,33 @@ class NativeRuntimeController(private val listener: Listener) {
         post { listener.onEngineLoading() }
         Log.i(
             TAG,
-            if (testMcpUrl.isNotEmpty()) "engine start: Stage 9 Test MCP enabled, no token"
-            else "engine start: local dialogue, no MCP, no network"
+            when {
+                haUrl.isNotEmpty() -> "engine start: Stage 10 Home Assistant MCP enabled (token used, not logged)"
+                testMcpUrl.isNotEmpty() -> "engine start: Stage 9 Test MCP enabled, no token"
+                else -> "engine start: local dialogue, no MCP, no network"
+            }
         )
 
-        Thread({ loadAndRun(modelDir, testMcpUrl) }, "GigaEdgeEngineLoad").apply {
+        Thread({ loadAndRun(modelDir, testMcpUrl, haUrl, haToken, caInfoPath) }, "GigaEdgeEngineLoad").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    /**
+     * Техническая сводка интеграции для экрана настроек Home Assistant (JSON, без токена).
+     * Вызывается с главного потока; lock защищает handle от одновременного destroy().
+     */
+    fun integrationInfo(): String {
+        synchronized(lock) {
+            val current = handle
+            if (current == 0L || state != State.RUNNING) return ""
+            return try {
+                NativeEngine.nativeIntegrationInfo(current)
+            } catch (error: Exception) {
+                Log.w(TAG, "nativeIntegrationInfo failed: ${error.message}")
+                ""
+            }
         }
     }
 
@@ -151,11 +180,18 @@ class NativeRuntimeController(private val listener: Listener) {
         mainHandler.removeCallbacksAndMessages(null)
     }
 
-    private fun loadAndRun(modelDir: String, testMcpUrl: String) {
+    private fun loadAndRun(
+        modelDir: String,
+        testMcpUrl: String,
+        haUrl: String,
+        haToken: String,
+        caInfoPath: String
+    ) {
         val createdHandle = try {
-            NativeEngine.nativeCreate(modelDir, testMcpUrl)
+            NativeEngine.nativeCreate(modelDir, testMcpUrl, haUrl, haToken, caInfoPath)
         } catch (error: Throwable) {
-            Log.e(TAG, "nativeCreate threw", error)
+            // Не логируем аргументы/стек с токеном: только класс ошибки.
+            Log.e(TAG, "nativeCreate threw: ${error.javaClass.simpleName}")
             0L
         }
 

@@ -26,17 +26,20 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Этап 9: foreground-сервис с типом `microphone` для непрерывного прослушивания.
+ * Этап 10: foreground-сервис с типом `microphone` для непрерывного прослушивания.
  *
  * Запускается только из видимой MainActivity (после разрешения RECORD_AUDIO) через
  * startForegroundService(ACTION_START). Сразу после старта показывает постоянное
  * уведомление с действием «Остановить». Держит native Giga Edge runtime, AudioRecord
  * (16 кГц), AudioTrack (TTS), частичный WakeLock и аудио-фокус, пока идёт прослушивание.
  *
- * Режим движка определяется отдельной настройкой Test MCP (TestMcpSettings):
- *   * выключена (по умолчанию) — локальный диалог этапа 7, без инструментов и без сети;
- *   * включена пользователем — подключение к тестовому MCP virtual_house по LAN
- *     (без токена, Home Assistant не используется).
+ * Режим движка определяется явными настройками, Test MCP и Home Assistant
+ * взаимоисключающие:
+ *   * оба выключены (по умолчанию) — локальный диалог этапа 7, без инструментов и без сети;
+ *   * включён Test MCP (TestMcpSettings) — тестовый MCP virtual_house по LAN, без токена;
+ *   * включён Home Assistant (HomeAssistantSettings) — настоящий Home Assistant MCP Server
+ *     по Streamable HTTP/HTTPS с Long-Lived Access Token в заголовке Authorization
+ *     (токен расшифровывается из Android Keystore только здесь и в логи не попадает).
  */
 class AssistantService : Service(), NativeRuntimeController.Listener {
 
@@ -153,6 +156,15 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         requestStop("ui_stop_button")
     }
 
+    /** Остановка движка при смене/отключении интеграции (экран Home Assistant). */
+    fun stopForIntegrationChange() {
+        if (snapshot.phase == Phase.IDLE) return
+        requestStop("integration_changed")
+    }
+
+    /** Техническая сводка MCP-интеграции для экрана настроек (JSON, без токена); пусто, если движок не запущен. */
+    fun integrationInfo(): String = controller?.integrationInfo().orEmpty()
+
     // ---- Запуск / остановка ----
 
     private fun handleStartRequest() {
@@ -202,16 +214,57 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             return
         }
 
-        // Этап 9: тестовый MCP подключается только если пользователь явно включил
-        // настройку Test MCP и указал корректный URL. Иначе — локальный диалог без сети.
+        // Этап 10: MCP-режим включается только явной настройкой пользователя.
+        // Test MCP (virtual_house, без токена) и Home Assistant (реальный HA, токен)
+        // взаимоисключающие; по умолчанию оба выключены — локальный диалог без сети.
         val testMcpUrl = TestMcpSettings.enabledUrl(this)
-        if (testMcpUrl.isNotEmpty() && !TestMcpSettings.isHttpUrl(testMcpUrl)) {
+        val testMcpOn = testMcpUrl.isNotEmpty()
+        val haEnabled = HomeAssistantSettings.isEnabled(this)
+        if (testMcpOn && haEnabled) {
+            releaseWakeLock()
+            abandonAudioFocus()
+            failEngine(getString(R.string.mcp_modes_conflict))
+            return
+        }
+        if (testMcpOn && !TestMcpSettings.isHttpUrl(testMcpUrl)) {
             releaseWakeLock()
             abandonAudioFocus()
             failEngine(getString(R.string.test_mcp_error_url))
             return
         }
-        Log.i(TAG, "engine start: test_mcp=${if (testMcpUrl.isEmpty()) "off" else "on"}")
+        var haUrl = ""
+        var haToken = ""
+        var caInfoPath = ""
+        if (haEnabled) {
+            haUrl = HomeAssistantSettings.displayUrl(this)
+            if (!HomeAssistantSettings.isHttpUrl(haUrl)) {
+                releaseWakeLock()
+                abandonAudioFocus()
+                failEngine(getString(R.string.ha_error_url))
+                return
+            }
+            val token = HomeAssistantSettings.loadToken(this)
+            if (token.isNullOrEmpty()) {
+                releaseWakeLock()
+                abandonAudioFocus()
+                failEngine(getString(R.string.ha_error_token_load))
+                return
+            }
+            haToken = token
+            val caPath = CaBundle.ensure(this)
+            if (caPath.isNullOrEmpty()) {
+                releaseWakeLock()
+                abandonAudioFocus()
+                failEngine(getString(R.string.ha_error_ca_bundle))
+                return
+            }
+            caInfoPath = caPath
+        }
+        Log.i(
+            TAG,
+            "engine start: test_mcp=${if (testMcpOn) "on" else "off"}, " +
+                "home_assistant=${if (haEnabled) "on" else "off"}"
+        )
 
         val runtime = NativeRuntimeController(this)
         val accepted = synchronized(engineLock) {
@@ -228,7 +281,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             abandonAudioFocus()
             return
         }
-        runtime.start(modelDir(), testMcpUrl)
+        runtime.start(modelDir(), testMcpUrl, haUrl, haToken, caInfoPath)
     }
 
     /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */

@@ -67,6 +67,9 @@ class MainActivity : Activity() {
     private lateinit var testMcpStatusText: TextView
     private var loadingTestMcpFields = false
 
+    private lateinit var haSummaryText: TextView
+    private lateinit var haSettingsButton: Button
+
     private lateinit var micStatusText: TextView
     private lateinit var audioLevelBar: ProgressBar
     private lateinit var audioMetricsText: TextView
@@ -198,6 +201,13 @@ class MainActivity : Activity() {
         testMcpStatusText = findViewById(R.id.testMcpStatusText)
         setupTestMcpSettings()
 
+        haSummaryText = findViewById(R.id.haSummaryText)
+        haSettingsButton = findViewById(R.id.haSettingsButton)
+        haSettingsButton.setOnClickListener {
+            startActivity(Intent(this, HomeAssistantSettingsActivity::class.java))
+        }
+        updateHaSummary()
+
         micStatusText = findViewById(R.id.micStatusText)
         audioLevelBar = findViewById(R.id.audioLevelBar)
         audioMetricsText = findViewById(R.id.audioMetricsText)
@@ -235,6 +245,13 @@ class MainActivity : Activity() {
                 showLocalError(error.message ?: error.javaClass.simpleName)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Настройки могли измениться на экране Home Assistant — перечитываем их из prefs.
+        reloadTestMcpFields()
+        updateHaSummary()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -313,24 +330,53 @@ class MainActivity : Activity() {
     }
 
     private fun setupTestMcpSettings() {
-        loadingTestMcpFields = true
-        testMcpSwitch.isChecked = TestMcpSettings.isEnabled(this)
-        val savedUrl = TestMcpSettings.url(this)
-        testMcpUrlInput.setText(savedUrl.ifEmpty { TestMcpSettings.DEFAULT_URL })
-        loadingTestMcpFields = false
+        reloadTestMcpFields()
         testMcpSwitch.setOnCheckedChangeListener { _, _ -> saveTestMcpSettings() }
         testMcpUrlInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) { saveTestMcpSettings() }
         })
+    }
+
+    private fun reloadTestMcpFields() {
+        if (!::testMcpSwitch.isInitialized) return
+        loadingTestMcpFields = true
+        testMcpSwitch.isChecked = TestMcpSettings.isEnabled(this)
+        val savedUrl = TestMcpSettings.url(this)
+        testMcpUrlInput.setText(savedUrl.ifEmpty { TestMcpSettings.DEFAULT_URL })
+        loadingTestMcpFields = false
         updateTestMcpStatus()
     }
 
     private fun saveTestMcpSettings() {
         if (loadingTestMcpFields) return
-        TestMcpSettings.save(this, testMcpSwitch.isChecked, testMcpUrlInput.text.toString())
+        val enabled = testMcpSwitch.isChecked
+        if (enabled && HomeAssistantSettings.isEnabled(this)) {
+            // Test MCP и настоящий Home Assistant не должны быть включены одновременно.
+            HomeAssistantSettings.disable(this)
+        }
+        TestMcpSettings.save(this, enabled, testMcpUrlInput.text.toString())
         updateTestMcpStatus()
+        updateHaSummary()
+    }
+
+    private fun updateHaSummary() {
+        if (!::haSummaryText.isInitialized) return
+        val enabled = HomeAssistantSettings.isEnabled(this)
+        val url = HomeAssistantSettings.displayUrl(this)
+        val missingToken = enabled && !HomeAssistantSettings.hasToken(this)
+        val badUrl = enabled && !HomeAssistantSettings.isHttpUrl(url)
+        val text = when {
+            !enabled -> getString(R.string.ha_summary_off)
+            missingToken -> getString(R.string.ha_summary_no_token)
+            badUrl -> getString(R.string.ha_summary_bad_url)
+            else -> getString(R.string.ha_summary_on, url)
+        }
+        haSummaryText.text = text
+        haSummaryText.setTextColor(
+            getColor(if (missingToken || badUrl) R.color.status_error else R.color.on_surface_secondary)
+        )
     }
 
     private fun updateTestMcpStatus() {
@@ -359,6 +405,20 @@ class MainActivity : Activity() {
             val url = testMcpUrlInput.text.toString().trim()
             if (!TestMcpSettings.isHttpUrl(url)) {
                 showLocalError(getString(R.string.test_mcp_error_url))
+                return
+            }
+        }
+        if (HomeAssistantSettings.isEnabled(this)) {
+            if (testMcpSwitch.isChecked) {
+                showLocalError(getString(R.string.mcp_modes_conflict))
+                return
+            }
+            if (!HomeAssistantSettings.isHttpUrl(HomeAssistantSettings.displayUrl(this))) {
+                showLocalError(getString(R.string.ha_error_url))
+                return
+            }
+            if (!HomeAssistantSettings.hasToken(this)) {
+                showLocalError(getString(R.string.ha_error_token_required))
                 return
             }
         }

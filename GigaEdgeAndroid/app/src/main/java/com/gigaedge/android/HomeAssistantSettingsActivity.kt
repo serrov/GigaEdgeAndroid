@@ -1,0 +1,344 @@
+package com.gigaedge.android
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Этап 10: отдельный экран настроек и Connect/Disconnect для настоящего Home Assistant MCP.
+ *
+ * Здесь пользователь вводит MCP URL и Long-Lived Access Token, явно включает
+ * «Connect to Home Assistant» и может отключить интеграцию (с удалением токена).
+ * Токен шифруется ключом Android Keystore ([HomeAssistantSettings]) и никогда не
+ * пишется в лог, не выводится обратно в поле и не попадает в Intent/снимки состояния.
+ * Экран показывает живое состояние подключения, каталог tools и сущности из
+ * context-snapshot, которые вернул Home Assistant.
+ */
+class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
+
+    private lateinit var haConnectSwitch: CheckBox
+    private lateinit var haUrlInput: EditText
+    private lateinit var haTokenInput: EditText
+    private lateinit var haTokenStateText: TextView
+    private lateinit var haSaveButton: Button
+    private lateinit var haDisconnectButton: Button
+    private lateinit var haBackButton: Button
+    private lateinit var haActionStatusText: TextView
+    private lateinit var haConnectionText: TextView
+    private lateinit var haToolsText: TextView
+    private lateinit var haEntitiesText: TextView
+
+    private var assistantService: AssistantService? = null
+    private var serviceBound = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            refreshConnectionState()
+            mainHandler.postDelayed(this, POLL_INTERVAL_MS)
+        }
+    }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? AssistantService.LocalBinder ?: return
+            val assistant = binder.getService()
+            assistantService = assistant
+            serviceBound = true
+            assistant.addListener(this@HomeAssistantSettingsActivity)
+            applySnapshot(assistant.currentSnapshot())
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            assistantService?.removeListener(this@HomeAssistantSettingsActivity)
+            assistantService = null
+            serviceBound = false
+            refreshConnectionState()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Токен не должен попадать в скриншоты и недавние приложения.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setContentView(R.layout.activity_ha_settings)
+
+        haConnectSwitch = findViewById(R.id.haConnectSwitch)
+        haUrlInput = findViewById(R.id.haUrlInput)
+        haTokenInput = findViewById(R.id.haTokenInput)
+        haTokenStateText = findViewById(R.id.haTokenStateText)
+        haSaveButton = findViewById(R.id.haSaveButton)
+        haDisconnectButton = findViewById(R.id.haDisconnectButton)
+        haBackButton = findViewById(R.id.haBackButton)
+        haActionStatusText = findViewById(R.id.haActionStatusText)
+        haConnectionText = findViewById(R.id.haConnectionText)
+        haToolsText = findViewById(R.id.haToolsText)
+        haEntitiesText = findViewById(R.id.haEntitiesText)
+
+        // Поле токена не сохраняется/восстанавливается системой (поворот экрана и т. п.).
+        haTokenInput.setSaveEnabled(false)
+        haTokenInput.setText("")
+
+        haConnectSwitch.isChecked = HomeAssistantSettings.isEnabled(this)
+        haUrlInput.setText(HomeAssistantSettings.displayUrl(this))
+        updateTokenState()
+
+        haSaveButton.setOnClickListener { saveSettings() }
+        haDisconnectButton.setOnClickListener { disconnectIntegration() }
+        haBackButton.setOnClickListener { finish() }
+
+        refreshConnectionState()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!serviceBound) {
+            val intent = Intent(this, AssistantService::class.java)
+            try {
+                serviceBound = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+            } catch (error: Exception) {
+                serviceBound = false
+                Log.w(TAG, "bindService failed: ${error.javaClass.simpleName}")
+            }
+        }
+        mainHandler.removeCallbacks(pollRunnable)
+        mainHandler.post(pollRunnable)
+    }
+
+    override fun onStop() {
+        mainHandler.removeCallbacks(pollRunnable)
+        if (serviceBound) {
+            assistantService?.removeListener(this)
+            try {
+                unbindService(serviceConnection)
+            } catch (_: IllegalArgumentException) {
+            }
+            serviceBound = false
+            assistantService = null
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        // Стираем введённый, но ещё не сохранённый токен из поля при уходе с экрана.
+        haTokenInput.setText("")
+        super.onDestroy()
+    }
+
+    override fun onSnapshot(snapshot: AssistantService.Snapshot) {
+        applySnapshot(snapshot)
+    }
+
+    private fun applySnapshot(snapshot: AssistantService.Snapshot) {
+        // Снимок нужен только для refreshConnectionState (фаза, ошибка, сводка из native).
+        @Suppress("UNUSED_VARIABLE")
+        val ignored = snapshot
+        refreshConnectionState()
+    }
+
+    // ---- Сохранение / отключение ----
+
+    private fun saveSettings() {
+        val url = haUrlInput.text.toString().trim()
+        val enabled = haConnectSwitch.isChecked
+        val newToken = haTokenInput.text.toString().trim()
+        val hadToken = HomeAssistantSettings.hasToken(this)
+
+        if (enabled) {
+            if (!HomeAssistantSettings.isHttpUrl(url)) {
+                showActionStatus(getString(R.string.ha_error_url), true)
+                return
+            }
+            if (newToken.isEmpty() && !hadToken) {
+                showActionStatus(getString(R.string.ha_error_token_required), true)
+                return
+            }
+        }
+
+        if (newToken.isNotEmpty()) {
+            if (!HomeAssistantSettings.saveToken(this, newToken)) {
+                showActionStatus(getString(R.string.ha_error_token_store), true)
+                return
+            }
+            haTokenInput.setText("")
+        }
+
+        HomeAssistantSettings.setUrl(this, url)
+        HomeAssistantSettings.setEnabled(this, enabled)
+
+        var testMcpWasDisabled = false
+        if (enabled && TestMcpSettings.isEnabled(this)) {
+            // Test MCP и настоящий Home Assistant не должны быть включены одновременно.
+            TestMcpSettings.save(
+                this,
+                false,
+                TestMcpSettings.url(this).ifEmpty { TestMcpSettings.DEFAULT_URL }
+            )
+            testMcpWasDisabled = true
+        }
+
+        Log.i(
+            TAG,
+            "HA settings saved: enabled=$enabled endpoint=${HomeAssistantSettings.safeEndpoint(url)} " +
+                "token_present=${HomeAssistantSettings.hasToken(this)} test_mcp_disabled=$testMcpWasDisabled"
+        )
+
+        updateTokenState()
+        val stopped = stopEngineIfRunning()
+        val message = buildString {
+            append(
+                getString(
+                    if (enabled && testMcpWasDisabled) R.string.ha_saved_test_disabled
+                    else R.string.ha_saved_status
+                )
+            )
+            if (stopped) {
+                append(' ').append(getString(R.string.ha_saved_engine_stopped))
+            } else if (enabled && serviceBound) {
+                append(' ').append(getString(R.string.ha_saved_restart_hint))
+            }
+        }
+        showActionStatus(message, false)
+        refreshConnectionState()
+    }
+
+    private fun disconnectIntegration() {
+        HomeAssistantSettings.clearIntegration(this)
+        Log.i(TAG, "HA disconnected by user: integration disabled, token removed")
+        haConnectSwitch.isChecked = false
+        haTokenInput.setText("")
+        updateTokenState()
+        val stopped = stopEngineIfRunning()
+        val message = getString(R.string.ha_disconnected_status) +
+            if (stopped) " " + getString(R.string.ha_saved_engine_stopped) else ""
+        showActionStatus(message, false)
+        refreshConnectionState()
+    }
+
+    /** Останавливает работающий движок, чтобы новые настройки применились при следующем Start. */
+    private fun stopEngineIfRunning(): Boolean {
+        val assistant = assistantService ?: return false
+        if (assistant.currentSnapshot().phase == AssistantService.Phase.IDLE) return false
+        assistant.stopForIntegrationChange()
+        return true
+    }
+
+    private fun updateTokenState() {
+        if (HomeAssistantSettings.hasToken(this)) {
+            haTokenStateText.setText(R.string.ha_token_state_saved)
+            haTokenStateText.setTextColor(getColor(R.color.status_running))
+        } else {
+            haTokenStateText.setText(R.string.ha_token_state_none)
+            haTokenStateText.setTextColor(getColor(R.color.on_surface_secondary))
+        }
+    }
+
+    private fun showActionStatus(message: String, error: Boolean) {
+        haActionStatusText.text = message
+        haActionStatusText.setTextColor(getColor(if (error) R.color.status_error else R.color.on_surface))
+    }
+
+    // ---- Живое состояние подключения, tools и entities ----
+
+    private fun refreshConnectionState() {
+        if (!::haConnectionText.isInitialized) return
+        val snapshot = assistantService?.currentSnapshot()
+        val phase = snapshot?.phase
+        val enabled = HomeAssistantSettings.isEnabled(this)
+        val info = parseInfo(assistantService?.integrationInfo().orEmpty())
+        val mode = info?.optString("mode").orEmpty()
+        val connected = info?.optBoolean("connected", false) ?: false
+        val endpoint = info?.optString("endpoint").orEmpty()
+
+        val connectionText = when {
+            phase == null || phase == AssistantService.Phase.IDLE -> {
+                if (enabled) getString(R.string.ha_conn_idle_on) else getString(R.string.ha_conn_off)
+            }
+            phase == AssistantService.Phase.ERROR -> {
+                getString(
+                    R.string.ha_conn_error,
+                    snapshot?.error?.takeIf { it.isNotBlank() } ?: getString(R.string.error_unknown)
+                )
+            }
+            phase == AssistantService.Phase.LOADING -> {
+                if (enabled) getString(R.string.ha_conn_loading) else getString(R.string.ha_engine_loading)
+            }
+            mode == "ha" && connected -> {
+                val server = info?.optString("server").orEmpty().ifBlank { "Home Assistant" }
+                val version = info?.optString("version").orEmpty()
+                val serverLabel = if (version.isBlank()) server else "$server $version"
+                val protocol = info?.optString("protocol").orEmpty().ifBlank { "?" }
+                getString(R.string.ha_conn_connected, endpoint, serverLabel, protocol)
+            }
+            mode == "test_mcp" -> getString(R.string.ha_conn_test_mcp, endpoint)
+            mode == "local" -> getString(R.string.ha_conn_local)
+            else -> if (enabled) getString(R.string.ha_conn_loading) else getString(R.string.ha_engine_listening)
+        }
+        haConnectionText.text = connectionText
+        haConnectionText.setTextColor(
+            getColor(
+                when {
+                    phase == AssistantService.Phase.ERROR -> R.color.status_error
+                    mode == "ha" && connected -> R.color.status_running
+                    else -> R.color.on_surface
+                }
+            )
+        )
+
+        val tools = info?.optJSONArray("tools")?.let { array -> stringList(array) }.orEmpty()
+        haToolsText.text = when {
+            tools.isNotEmpty() -> getString(R.string.ha_tools_list, tools.size, tools.joinToString(", "))
+            mode == "ha" && connected -> getString(R.string.ha_tools_pending)
+            else -> getString(R.string.ha_tools_empty)
+        }
+
+        val entities = info?.optJSONArray("entities")?.let { array -> stringList(array) }.orEmpty()
+        haEntitiesText.text = when {
+            entities.isNotEmpty() -> getString(
+                R.string.ha_entities_list,
+                entities.size,
+                entities.joinToString(", ")
+            )
+            mode == "ha" && connected -> getString(R.string.ha_entities_pending)
+            else -> getString(R.string.ha_entities_empty)
+        }
+    }
+
+    private fun parseInfo(json: String): JSONObject? {
+        if (json.isBlank()) return null
+        return try {
+            JSONObject(json)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun stringList(array: JSONArray): List<String> {
+        val result = ArrayList<String>(array.length())
+        for (index in 0 until array.length()) {
+            val value = array.optString(index, "")
+            if (value.isNotEmpty()) result.add(value)
+        }
+        return result
+    }
+
+    companion object {
+        private const val TAG = "GigaEdgeHA"
+        private const val POLL_INTERVAL_MS = 1000L
+    }
+}

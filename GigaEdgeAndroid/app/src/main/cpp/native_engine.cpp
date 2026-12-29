@@ -1,14 +1,19 @@
-// Stage 9 JNI bridge between the Android app and the local Giga Edge SDK.
+// Stage 10 JNI bridge between the Android app and the local Giga Edge SDK.
 //
 // The Kotlin side owns AudioRecord/AudioTrack. This file owns the graph runtimes:
 //   * core + spotter + offline_assistant + asr + eou + tts + function_calling (local LLM dialogue, llama.cpp);
-//   * default mode (test MCP URL empty): the Stage 7 local dialogue graph (config.local_dialogue.yaml), no scene,
+//   * local mode (no MCP URL): the Stage 7 local dialogue graph (config.local_dialogue.yaml), no scene,
 //     no tools, no MCP connection and no network I/O; any tool call emitted by the model is turned into an error;
 //   * Test MCP mode (Stage 9, explicit opt-in from the app): the upstream Home Assistant graph
 //     (function_calling/model/config.yaml + core/config.yaml with the `mcp` environment) connected over Streamable
 //     HTTP (mcp_http + web_transport_curl) to a user-provided test endpoint, normally the virtual_house
 //     `http://<LAN-IP>:8124/api/mcp/assist`. No token is sent, no Home Assistant is involved; tool names and compact
 //     results are logged, user speech and secrets are not;
+//   * Home Assistant mode (Stage 10, explicit opt-in from the app): the same upstream graph connected to the real
+//     Home Assistant MCP Server (https://<host>/api/mcp/assist) over HTTPS with the Long-Lived Access Token in the
+//     `Authorization: Bearer ...` header. The token and all headers are never logged; the CA bundle path is passed
+//     from the app (Mozilla CA bundle extracted from assets) via CurlWebTransportOptions::ca_info;
+//   * Test MCP and Home Assistant can never be enabled at the same time (checked here and in Kotlin);
 //   * PCM16 16 kHz chunks are converted to float and pushed as one 50 ms tick;
 //   * the recognized text and the session reply are exposed as polled events;
 //   * TTS audio (SynthesizedAudio) is converted to PCM16 and exposed as polled chunks.
@@ -38,6 +43,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -138,7 +144,9 @@ void SetLastError(const std::string& message) {
 }
 
 constexpr char kTestMcpServerId[] = "test_mcp";
+constexpr char kHomeAssistantServerId[] = "ha";
 constexpr std::size_t kMcpConnectTimeoutMs = 8000;
+constexpr std::size_t kHaConnectTimeoutMs = 15000;
 
 // One-line UTF-8-safe truncation for technical logs.
 std::string CompactText(const std::string& text, std::size_t max_bytes) {
@@ -187,13 +195,103 @@ std::string JsonLine(const Json::Value& value, std::size_t max_bytes) {
   return CompactText(text, max_bytes);
 }
 
-// MCP connection proxy for Stage 9: logs only technical data to logcat — method names, tool names,
+enum class McpMode { LOCAL, TEST_MCP, HOME_ASSISTANT };
+
+std::string TrimCopy(const std::string& text) {
+  std::size_t begin = 0;
+  std::size_t end = text.size();
+  while (begin < end && (text[begin] == ' ' || text[begin] == '\t' || text[begin] == '\r' || text[begin] == '\n')) {
+    ++begin;
+  }
+  while (end > begin && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r' || text[end - 1] == '\n')) {
+    --end;
+  }
+  return text.substr(begin, end - begin);
+}
+
+// Extracts entity captions from the Home Assistant Assist context snapshot (the same plain-text format the
+// virtual house implements): "- names: <name>" followed by "domain:" and "areas:" lines. Never throws, never logs
+// the snapshot text itself; only short captions are kept for the settings screen.
+std::vector<std::string> ParseContextEntities(const std::string& text) {
+  std::vector<std::string> entities;
+  std::string names;
+  std::string domain;
+  std::string areas;
+  auto flush = [&]() {
+    if (!names.empty() && entities.size() < 80) {
+      std::string caption = CompactText(names, 60);
+      std::string details;
+      if (!domain.empty()) {
+        details = CompactText(domain, 24);
+      }
+      if (!areas.empty()) {
+        if (!details.empty()) {
+          details += ", ";
+        }
+        details += CompactText(areas, 40);
+      }
+      if (!details.empty()) {
+        caption += " (" + details + ")";
+      }
+      entities.push_back(std::move(caption));
+    }
+    names.clear();
+    domain.clear();
+    areas.clear();
+  };
+  std::size_t pos = 0;
+  while (pos <= text.size()) {
+    const std::size_t newline = text.find('\n', pos);
+    std::string line = text.substr(pos, newline == std::string::npos ? std::string::npos : newline - pos);
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::string trimmed = TrimCopy(line);
+    if (trimmed.rfind("- names:", 0) == 0) {
+      flush();
+      names = TrimCopy(trimmed.substr(8));
+    } else if (!names.empty() && trimmed.rfind("domain:", 0) == 0) {
+      domain = TrimCopy(trimmed.substr(7));
+    } else if (!names.empty() && trimmed.rfind("areas:", 0) == 0) {
+      areas = TrimCopy(trimmed.substr(6));
+    }
+    if (newline == std::string::npos) {
+      break;
+    }
+    pos = newline + 1;
+  }
+  flush();
+  return entities;
+}
+
+// Catalog captured from the MCP handshake and the context snapshot. Guarded by Engine::info_mutex_.
+struct McpInfo {
+  std::string server_name;
+  std::string server_version;
+  std::string protocol;
+  std::vector<std::string> tools;
+  std::vector<std::string> entities;
+  std::size_t resources = 0;
+  std::size_t context_bytes = 0;
+  bool connected = false;
+  bool has_connect_error = false;
+  std::string connect_error;
+};
+
+// MCP connection proxy: logs only technical data to logcat — method names, tool names,
 // tool arguments (device names / areas, never user speech), and compact truncated results.
-// The test virtual house needs no token, so no Authorization header exists or is logged.
+// Headers (including Authorization: Bearer for Home Assistant) never reach the log: the HTTP connection
+// options carry the token, this class only sees JSON-RPC methods/params/results.
 class LoggingConnection : public mcp::IConnection {
 public:
-  explicit LoggingConnection(mcp::ConnectionPtr inner)
-    : inner_(std::move(inner)) {}
+  struct Hooks {
+    std::function<void(const std::string& method, const Json::Value& params, const Json::Value& result)> on_success;
+    std::function<void(const std::string& method, const mcp::Error& error)> on_error;
+  };
+
+  LoggingConnection(mcp::ConnectionPtr inner, Hooks hooks)
+    : inner_(std::move(inner))
+    , hooks_(std::move(hooks)) {}
 
   mcp::Result<Json::Value> sendRequest(
     const std::string& method, const Json::Value& params, std::string& out_request_id, uint32_t timeout_ms
@@ -246,6 +344,9 @@ private:
         static_cast<int>(result.error.code),
         CompactText(result.error.message, 160).c_str()
       );
+      if (hooks_.on_error) {
+        hooks_.on_error(method, result.error);
+      }
       return;
     }
     const Json::Value& value = result.value;
@@ -307,9 +408,13 @@ private:
     } else if (method != "ping") {
       LOGI("MCP %s ok", method.c_str());
     }
+    if (hooks_.on_success) {
+      hooks_.on_success(method, params, value);
+    }
   }
 
   mcp::ConnectionPtr inner_;
+  Hooks hooks_;
 };
 
 class Engine {
@@ -321,14 +426,42 @@ public:
   ~Engine() { Destroy(); }
 
   // Loads the model and subscribes to the graph outputs. Throws std::exception on a setup error.
-  // test_mcp_url == "" is the Stage 7/8 local no-tools mode; otherwise the Stage 9 test MCP mode.
-  void Create(const std::string& model_dir, const std::string& test_mcp_url) {
+  // Modes: ha_url non-empty -> Stage 10 Home Assistant MCP (Bearer token required);
+  //        test_mcp_url non-empty -> Stage 9 test MCP (no token);
+  //        both empty -> Stage 7/8 local no-tools dialogue (no network).
+  void Create(
+    const std::string& model_dir,
+    const std::string& test_mcp_url,
+    const std::string& ha_url,
+    const std::string& ha_token,
+    const std::string& ca_info_path
+  ) {
     EnsureNodesRegistered();
 
-    const bool mcp_enabled = !test_mcp_url.empty();
-    if (mcp_enabled && !(test_mcp_url.rfind("http://", 0) == 0 || test_mcp_url.rfind("https://", 0) == 0)) {
-      throw std::runtime_error("Test MCP URL must start with http:// or https://");
+    if (!ha_url.empty() && !test_mcp_url.empty()) {
+      throw std::runtime_error("Test MCP and Home Assistant cannot be enabled at the same time");
     }
+    McpMode mode = McpMode::LOCAL;
+    if (!ha_url.empty()) {
+      mode = McpMode::HOME_ASSISTANT;
+      if (!(ha_url.rfind("http://", 0) == 0 || ha_url.rfind("https://", 0) == 0)) {
+        throw std::runtime_error("Home Assistant MCP URL must start with http:// or https://");
+      }
+      if (ha_token.empty()) {
+        throw std::runtime_error("Home Assistant access token is not set");
+      }
+    } else if (!test_mcp_url.empty()) {
+      mode = McpMode::TEST_MCP;
+      if (!(test_mcp_url.rfind("http://", 0) == 0 || test_mcp_url.rfind("https://", 0) == 0)) {
+        throw std::runtime_error("Test MCP URL must start with http:// or https://");
+      }
+    }
+    mode_ = mode;
+    endpoint_safe_ = mode == McpMode::HOME_ASSISTANT ? SafeEndpoint(ha_url)
+                    : mode == McpMode::TEST_MCP     ? SafeEndpoint(test_mcp_url)
+                                                    : "";
+    const bool mcp_enabled = mode != McpMode::LOCAL;
+    const std::string& mcp_url = mode == McpMode::HOME_ASSISTANT ? ha_url : test_mcp_url;
 
     const std::filesystem::path root(model_dir);
     if (!std::filesystem::is_directory(root)) {
@@ -348,7 +481,10 @@ public:
       // Stage 9: the demo core config with the `mcp` model environment (mcp / mcp_http modules).
       core_config = "config.yaml";
       if (!std::filesystem::exists(core_dir / core_config)) {
-        throw std::runtime_error("Test MCP requires core/config.yaml in the model directory");
+        throw std::runtime_error(
+          std::string(mode == McpMode::HOME_ASSISTANT ? "Home Assistant MCP" : "Test MCP") +
+          " requires core/config.yaml in the model directory"
+        );
       }
     } else {
       // Stage 6 core config is the demo config without the unused MCP environment block.
@@ -382,15 +518,21 @@ public:
       RuntimePart part = ReadPartMeta(part_dir, part_id);
       if (std::string(part_id) == "function_calling") {
         if (mcp_enabled) {
-          // Stage 9 Test MCP: the upstream Home Assistant function-calling graph (ha_* nodes + MCP tools).
+          // Stage 9/10 MCP: the upstream Home Assistant function-calling graph (ha_* nodes + MCP tools).
           // The part's meta.json already names config.yaml; it is set explicitly so the mode is unambiguous.
           const auto ha_config = part_dir / "model" / "config.yaml";
           if (!std::filesystem::exists(ha_config)) {
-            throw std::runtime_error("Test MCP requires function_calling/model/config.yaml in the model directory");
+            throw std::runtime_error(
+              std::string(mode == McpMode::HOME_ASSISTANT ? "Home Assistant MCP" : "Test MCP") +
+              " requires function_calling/model/config.yaml in the model directory"
+            );
           }
           part.versions["function_calling"] = SubmodelVersion{"config.yaml"};
           has_function_calling = true;
-          LOGI("part function_calling registered (Stage 9 Test MCP, config.yaml)");
+          LOGI(
+            "part function_calling registered (%s, config.yaml)",
+            mode == McpMode::HOME_ASSISTANT ? "Stage 10 Home Assistant MCP" : "Stage 9 Test MCP"
+          );
         } else {
           // Stage 7 local no-tools dialogue override. The upstream config.yaml of the part is the Home Assistant /
           // MCP function-calling graph and is not loaded without an explicit test MCP endpoint.
@@ -481,51 +623,94 @@ public:
     }
 
     if (mcp_enabled) {
-      ConnectTestMcp(test_mcp_url);
+      ConnectMcp(mode, mcp_url, ha_token, ca_info_path);
     }
 
+    const char* mode_text = mode == McpMode::HOME_ASSISTANT
+      ? "Stage 10 Home Assistant MCP connected, token used, tools enabled"
+      : mode == McpMode::TEST_MCP
+        ? "Stage 9 test MCP connected, tools enabled, no Home Assistant"
+        : "local dialogue, no MCP, no tools";
     LOGI(
       "model is ready: parts registered, tts=%d, function_calling=%d (%s)",
       has_tts ? 1 : 0,
       has_function_calling ? 1 : 0,
-      mcp_enabled ? "Stage 9 test MCP connected, tools enabled, no Home Assistant"
-                  : "local dialogue, no MCP, no tools"
+      mode_text
     );
   }
 
-  // Stage 9: connects the MCP capability to the explicitly configured test endpoint over Streamable HTTP.
-  // No Authorization header is sent: the virtual house takes any (or no) token. Any other server must be
-  // configured later in Stage 10 with its own token handling.
-  void ConnectTestMcp(const std::string& url) {
+  // Connects the MCP capability to the explicitly configured endpoint over Streamable HTTP.
+  //   * TEST_MCP: no Authorization header (virtual_house takes any/no token);
+  //   * HOME_ASSISTANT: `Authorization: Bearer <Long-Lived Access Token>` + CA bundle path for HTTPS.
+  // The token is passed only into HttpConnectionOptions::headers and is never logged.
+  void ConnectMcp(McpMode mode, const std::string& url, const std::string& token, const std::string& ca_info_path) {
+    const bool is_ha = mode == McpMode::HOME_ASSISTANT;
+    const std::string server_id = is_ha ? kHomeAssistantServerId : kTestMcpServerId;
     mcp_capability_ = mcp::CreateMcpCapability(*manager_);
     manager_->RegisterCapability<mcp::IMCPCapability>(mcp_capability_);
 
     web_transport_curl::CurlWebTransportOptions transport_options;
-    transport_options.timeout_ms = 12000;
-    transport_options.connect_timeout_ms = 4000;
+    transport_options.timeout_ms = is_ha ? 15000 : 12000;
+    transport_options.connect_timeout_ms = is_ha ? 6000 : 4000;
     transport_options.bypass_proxy = true;
+    if (!ca_info_path.empty()) {
+      transport_options.ca_info = ca_info_path;
+    }
     mcp_transport_ = web_transport_curl::CreateCurlWebTransport(url, transport_options);
     if (!mcp_transport_) {
       throw std::runtime_error("web_transport_curl module is not built in this runtime");
     }
 
     mcp_http::HttpConnectionOptions options;
-    // No headers: virtual_house has no authentication. Never log headers here in later stages.
+    if (is_ha) {
+      options.headers.emplace_back("Authorization", "Bearer " + token);
+    }
     auto http = mcp_http::CreateHttpConnection(mcp_transport_, std::move(options));
     if (!http) {
       throw std::runtime_error("mcp_http module is not built in this runtime");
     }
-    mcp_connection_ = std::make_shared<LoggingConnection>(std::move(http));
-    mcp_capability_->OnConnectionAdded(kTestMcpServerId, mcp_connection_);
+    LoggingConnection::Hooks hooks;
+    hooks.on_success = [this](const std::string& method, const Json::Value& params, const Json::Value& result) {
+      OnMcpSuccess(method, params, result);
+    };
+    hooks.on_error = [this](const std::string& method, const mcp::Error& error) { OnMcpError(method, error); };
+    mcp_connection_ = std::make_shared<LoggingConnection>(std::move(http), std::move(hooks));
+    mcp_capability_->OnConnectionAdded(server_id, mcp_connection_);
     mcp_server_added_ = true;
+    mcp_server_id_ = server_id;
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kMcpConnectTimeoutMs);
+    const auto timeout = is_ha ? kHaConnectTimeoutMs : kMcpConnectTimeoutMs;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
     while (true) {
       const auto ids = mcp_capability_->GetServerIds();
-      if (std::find(ids.begin(), ids.end(), kTestMcpServerId) != ids.end()) {
+      if (std::find(ids.begin(), ids.end(), server_id) != ids.end()) {
         break;
       }
+      std::string connect_error;
+      {
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        if (info_.has_connect_error) {
+          connect_error = info_.connect_error;
+        }
+      }
+      if (!connect_error.empty()) {
+        if (is_ha) {
+          throw std::runtime_error(
+            "Home Assistant MCP connection failed: " + connect_error + " (endpoint " + SafeEndpoint(url) +
+            "; check URL, internet/Wi-Fi and access token)"
+          );
+        }
+        throw std::runtime_error(
+          "Test MCP connection failed: " + connect_error + " (endpoint " + SafeEndpoint(url) + ")"
+        );
+      }
       if (std::chrono::steady_clock::now() >= deadline) {
+        if (is_ha) {
+          throw std::runtime_error(
+            "Home Assistant MCP server did not answer (check URL, internet/Wi-Fi and access token): " +
+            SafeEndpoint(url)
+          );
+        }
         throw std::runtime_error(
           "Test MCP server did not answer (check Wi-Fi LAN, LAN IP and Windows firewall TCP 8124): " +
           SafeEndpoint(url)
@@ -533,11 +718,93 @@ public:
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    {
+      std::lock_guard<std::mutex> lock(info_mutex_);
+      info_.connected = true;
+    }
     LOGI(
-      "Test MCP connected: server=%s endpoint=%s (no token, test endpoint only)",
-      kTestMcpServerId,
-      SafeEndpoint(url).c_str()
+      "%s connected: server=%s endpoint=%s%s",
+      is_ha ? "Home Assistant MCP" : "Test MCP",
+      server_id.c_str(),
+      SafeEndpoint(url).c_str(),
+      is_ha ? " (token used, not logged)" : " (no token, test endpoint only)"
     );
+  }
+
+  void OnMcpSuccess(const std::string& method, const Json::Value& params, const Json::Value& value) {
+    std::lock_guard<std::mutex> lock(info_mutex_);
+    if (method == "initialize") {
+      info_.server_name = value["serverInfo"].get("name", "?").asString();
+      info_.server_version = value["serverInfo"].get("version", "?").asString();
+      info_.protocol = value.get("protocolVersion", "?").asString();
+    } else if (method == "tools/list") {
+      info_.tools.clear();
+      const Json::Value& tools = value["tools"];
+      if (tools.isArray()) {
+        for (const auto& tool : tools) {
+          const std::string name = tool.get("name", "").asString();
+          if (!name.empty() && info_.tools.size() < 200) {
+            info_.tools.push_back(name);
+          }
+        }
+      }
+    } else if (method == "resources/list") {
+      const Json::Value& resources = value["resources"];
+      info_.resources = resources.isArray() ? resources.size() : 0U;
+    } else if (method == "resources/read") {
+      const Json::Value& contents = value["contents"];
+      if (contents.isArray() && !contents.empty()) {
+        const std::string text = contents[0].get("text", "").asString();
+        info_.context_bytes += text.size();
+        auto entities = ParseContextEntities(text);
+        if (!entities.empty()) {
+          info_.entities = std::move(entities);
+        }
+      }
+    }
+    (void)params;
+  }
+
+  void OnMcpError(const std::string& method, const mcp::Error& error) {
+    // Only the handshake steps that make the server unusable are connection errors. A failed
+    // resources/list, resources/templates/list or resources/read is non-fatal for the MCP service
+    // (templates in particular may be unsupported by the server).
+    if (method != "initialize" && method != "tools/list") {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(info_mutex_);
+    info_.has_connect_error = true;
+    info_.connect_error = CompactText(
+      method + " failed: code=" + std::to_string(static_cast<int>(error.code)) + " " + error.message, 240
+    );
+  }
+
+  // Technical integration summary for the Home Assistant settings screen (JSON, never contains the token).
+  std::string IntegrationInfoJson() const {
+    std::lock_guard<std::mutex> lock(info_mutex_);
+    Json::Value root(Json::objectValue);
+    root["mode"] = mode_ == McpMode::HOME_ASSISTANT ? "ha" : mode_ == McpMode::TEST_MCP ? "test_mcp" : "local";
+    root["endpoint"] = endpoint_safe_;
+    root["connected"] = info_.connected;
+    root["server"] = info_.server_name;
+    root["version"] = info_.server_version;
+    root["protocol"] = info_.protocol;
+    Json::Value tools(Json::arrayValue);
+    for (const auto& tool : info_.tools) {
+      tools.append(tool);
+    }
+    root["tools"] = std::move(tools);
+    Json::Value entities(Json::arrayValue);
+    for (const auto& entity : info_.entities) {
+      entities.append(entity);
+    }
+    root["entities"] = std::move(entities);
+    root["resources"] = static_cast<Json::UInt>(info_.resources);
+    root["context_bytes"] = static_cast<Json::UInt64>(info_.context_bytes);
+    root["error"] = info_.connect_error;
+    Json::StreamWriterBuilder builder;
+    builder["indentation"] = "";
+    return Json::writeString(builder, root);
   }
 
   void Start() {
@@ -564,7 +831,7 @@ public:
       mcp_connection_->close();
     }
     if (mcp_server_added_ && mcp_capability_) {
-      mcp_capability_->OnConnectionRemoved(kTestMcpServerId);
+      mcp_capability_->OnConnectionRemoved(mcp_server_id_.empty() ? kTestMcpServerId : mcp_server_id_);
       mcp_server_added_ = false;
     }
     if (mcp_transport_) {
@@ -669,6 +936,11 @@ private:
   mcp::ConnectionPtr mcp_connection_;
   std::shared_ptr<web_transport_curl::CurlWebTransport> mcp_transport_;
   bool mcp_server_added_ = false;
+  std::string mcp_server_id_;
+  McpMode mode_ = McpMode::LOCAL;
+  std::string endpoint_safe_;
+  mutable std::mutex info_mutex_;
+  McpInfo info_;
 
   std::atomic<bool> running_{false};
   std::atomic<int> last_tts_sample_rate_{24000};
@@ -712,39 +984,53 @@ void ThrowJava(JNIEnv* env, const std::string& message) {
   }
 }
 
+std::string JStringToUtf8(JNIEnv* env, jstring value) {
+  if (value == nullptr) {
+    return {};
+  }
+  const char* chars = env->GetStringUTFChars(value, nullptr);
+  if (chars == nullptr) {
+    return {};
+  }
+  std::string out(chars);
+  env->ReleaseStringUTFChars(value, chars);
+  return out;
+}
+
 } // namespace
 
 extern "C" {
 
 JNIEXPORT jlong JNICALL
 Java_com_gigaedge_android_NativeEngine_nativeCreate(
-  JNIEnv* env, jobject /*thiz*/, jstring model_dir, jstring test_mcp_url
+  JNIEnv* env,
+  jobject /*thiz*/,
+  jstring model_dir,
+  jstring test_mcp_url,
+  jstring ha_url,
+  jstring ha_token,
+  jstring ca_info_path
 ) {
   if (model_dir == nullptr) {
     SetLastError("model directory is not set");
     return 0;
   }
-  const char* chars = env->GetStringUTFChars(model_dir, nullptr);
-  if (chars == nullptr) {
+  const std::string path = JStringToUtf8(env, model_dir);
+  if (path.empty()) {
     SetLastError("model directory cannot be read");
     return 0;
   }
-  const std::string path(chars);
-  env->ReleaseStringUTFChars(model_dir, chars);
 
-  // Stage 9: empty string means the local no-tools dialogue (no MCP, no network).
-  std::string mcp_url;
-  if (test_mcp_url != nullptr) {
-    const char* url_chars = env->GetStringUTFChars(test_mcp_url, nullptr);
-    if (url_chars != nullptr) {
-      mcp_url.assign(url_chars);
-      env->ReleaseStringUTFChars(test_mcp_url, url_chars);
-    }
-  }
+  // Empty URLs mean the local no-tools dialogue (no MCP, no network); test_mcp_url and ha_url are
+  // mutually exclusive; ha_token is passed only into the Authorization header and never logged.
+  const std::string test_mcp_url_value = JStringToUtf8(env, test_mcp_url);
+  const std::string ha_url_value = JStringToUtf8(env, ha_url);
+  const std::string ha_token_value = JStringToUtf8(env, ha_token);
+  const std::string ca_info_value = JStringToUtf8(env, ca_info_path);
 
   auto engine = std::make_unique<Engine>();
   try {
-    engine->Create(path, mcp_url);
+    engine->Create(path, test_mcp_url_value, ha_url_value, ha_token_value, ca_info_value);
   } catch (const std::exception& error) {
     LOGE("model setup failed: %s", error.what());
     SetLastError(error.what());
@@ -755,6 +1041,13 @@ Java_com_gigaedge_android_NativeEngine_nativeCreate(
   }
   SetLastError("");
   return static_cast<jlong>(reinterpret_cast<intptr_t>(engine.release()));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeIntegrationInfo(JNIEnv* env, jobject /*thiz*/, jlong handle) {
+  Engine* engine = FromHandle(handle);
+  const std::string json = engine == nullptr ? std::string("{}") : engine->IntegrationInfoJson();
+  return env->NewStringUTF(json.c_str());
 }
 
 JNIEXPORT jstring JNICALL

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Giga Edge</string>
-    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM и синтез ответа. Этап 9: постоянное прослушивание в foreground-сервисе с типом microphone и отдельная настройка Test MCP для виртуального дома по LAN — по умолчанию выключена. Home Assistant не подключён.</string>
+    <string name="shell_subtitle">Локальный голосовой движок: wake word «Гига Ёж», распознавание речи GigaAM v4, локальная LLM GigaEdge-LLM и синтез ответа. Этап 10: постоянное прослушивание в foreground-сервисе с типом microphone, отдельная настройка Test MCP для виртуального дома и подключение к настоящему Home Assistant MCP через отдельный экран настроек. По умолчанию оба режима выключены — локальный диалог без сети.</string>
     <string name="state_caption">Состояние движка</string>
     <string name="state_idle">Ожидает запуска</string>
     <string name="state_loading">Загрузка модели…</string>
@@ -60,13 +60,64 @@
     <string name="mic_level_format">Уровень микрофона: %1$d/100</string>
 
     <string name="test_mcp_title">Test MCP (виртуальный дом)</string>
-    <string name="test_mcp_note">Отдельная настройка этапа 9: подключение к тестовому MCP-серверу virtual_house по LAN (ноутбук и телефон в одной Wi‑Fi сети). Токен не используется, Home Assistant не подключён. Пока переключатель выключен, сеть не используется и работает локальный диалог этапа 7.</string>
+    <string name="test_mcp_note">Отдельная настройка этапа 9: подключение к тестовому MCP-серверу virtual_house по LAN (ноутбук и телефон в одной Wi‑Fi сети). Токен не используется, Home Assistant не подключается. Включение Test MCP автоматически выключает Home Assistant — одновременно они работать не могут. Пока переключатель выключен, этот режим сеть не использует.</string>
     <string name="test_mcp_switch">Включить Test MCP (virtual_house)</string>
     <string name="test_mcp_url_hint">http://192.168.1.50:8124/api/mcp/assist</string>
     <string name="test_mcp_status_off">Выключено: локальный диалог без инструментов и без сети (этап 7).</string>
     <string name="test_mcp_status_on">Включено: %1$s — подключение при запуске движка (без токена, только тестовый endpoint).</string>
     <string name="test_mcp_status_bad_url">Включено, но URL некорректен: нужен http://IP:порт/путь, например http://192.168.1.50:8124/api/mcp/assist (без логина и токена).</string>
     <string name="test_mcp_error_url">Некорректный Test MCP URL: укажите http://IP:порт/api/mcp/assist (без логина и токена) или выключите Test MCP.</string>
+
+    <string name="ha_card_title">Home Assistant (MCP)</string>
+    <string name="ha_card_note">Настоящий Home Assistant подключается только по явному включению на отдельном экране настроек: MCP URL, Long-Lived Access Token (хранится зашифрованным через Android Keystore, в логи не пишется) и переключатель Connect to Home Assistant. Test MCP и Home Assistant не могут быть включены одновременно.</string>
+    <string name="ha_summary_off">Home Assistant: выключен — запросы к HA не отправляются.</string>
+    <string name="ha_summary_on">Home Assistant: включён — %1$s. Подключение при запуске движка; Test MCP выключен.</string>
+    <string name="ha_summary_no_token">Home Assistant: включён, но токен не сохранён — откройте настройки Home Assistant.</string>
+    <string name="ha_summary_bad_url">Home Assistant: некорректный URL — откройте настройки Home Assistant.</string>
+    <string name="ha_open_settings">Настройки Home Assistant…</string>
+    <string name="mcp_modes_conflict">Нельзя одновременно включать Test MCP и Home Assistant — отключите один из режимов.</string>
+
+    <string name="ha_settings_label">Home Assistant</string>
+    <string name="ha_title">Home Assistant (MCP)</string>
+    <string name="ha_subtitle">Настоящий Home Assistant через его MCP Server (Streamable HTTP, Long-Lived Access Token). Пока «Connect to Home Assistant» выключен или URL/токен не сохранены, запросы к HA не отправляются.</string>
+    <string name="ha_connection_caption">Состояние подключения</string>
+    <string name="ha_engine_idle">Движок не запущен. Нажмите «Запустить» на главном экране Giga Edge.</string>
+    <string name="ha_engine_loading">Движок загружается…</string>
+    <string name="ha_engine_listening">Движок слушает…</string>
+    <string name="ha_connect_switch">Connect to Home Assistant</string>
+    <string name="ha_url_label">MCP URL</string>
+    <string name="ha_url_hint">https://ha.example.com/api/mcp/assist</string>
+    <string name="ha_token_label">Long-Lived Access Token</string>
+    <string name="ha_token_hint">Вставьте токен (после сохранения не показывается)</string>
+    <string name="ha_token_state_saved">Токен сохранён в зашифрованном виде (Android Keystore, AES-GCM). Введите новый, только чтобы заменить.</string>
+    <string name="ha_token_state_none">Токен не сохранён.</string>
+    <string name="ha_security_note">Токен не показывается после сохранения, не пишется в logcat и отправляется только в заголовке Authorization: Bearer к указанному MCP URL. Рекомендуется https; http допустим только в доверенной локальной сети. Test MCP и Home Assistant не могут быть включены одновременно.</string>
+    <string name="ha_save">Сохранить</string>
+    <string name="ha_disconnect">Отключить и удалить токен</string>
+    <string name="ha_back">Назад</string>
+    <string name="ha_error_url">Некорректный URL Home Assistant: нужен http:// или https:// с хостом и путём (без логина и пароля в URL).</string>
+    <string name="ha_error_token_required">Введите Long-Lived Access Token — без него подключение к Home Assistant невозможно.</string>
+    <string name="ha_error_token_store">Не удалось сохранить токен в Android Keystore.</string>
+    <string name="ha_error_token_load">Не удалось расшифровать сохранённый токен Home Assistant (Android Keystore) — введите токен заново в настройках.</string>
+    <string name="ha_error_ca_bundle">Не удалось подготовить CA-сертификаты для HTTPS (assets/cacert.pem).</string>
+    <string name="ha_saved_status">Настройки Home Assistant сохранены.</string>
+    <string name="ha_saved_test_disabled">Настройки Home Assistant сохранены. Test MCP выключен (одновременно нельзя).</string>
+    <string name="ha_saved_engine_stopped">Движок остановлен — нажмите «Запустить» на главном экране.</string>
+    <string name="ha_saved_restart_hint">Если движок уже запущен, остановите и запустите его заново на главном экране.</string>
+    <string name="ha_disconnected_status">Home Assistant отключён, токен удалён. Запросы к HA не отправляются.</string>
+    <string name="ha_conn_off">Home Assistant выключен — запросы к HA не отправляются.</string>
+    <string name="ha_conn_idle_on">Включено: подключение при запуске движка. Нажмите «Запустить» на главном экране.</string>
+    <string name="ha_conn_loading">Подключение к Home Assistant…</string>
+    <string name="ha_conn_connected">Подключено: %1$s — %2$s, protocol %3$s</string>
+    <string name="ha_conn_error">Ошибка подключения: %1$s</string>
+    <string name="ha_conn_test_mcp">Движок работает в режиме Test MCP (%1$s); Home Assistant не используется.</string>
+    <string name="ha_conn_local">Движок работает в локальном режиме без MCP; Home Assistant не используется.</string>
+    <string name="ha_tools_empty">Доступные tools: —</string>
+    <string name="ha_tools_pending">Доступные tools: пока нет данных (движок не подключён к HA).</string>
+    <string name="ha_tools_list">Доступные tools (%1$d): %2$s</string>
+    <string name="ha_entities_empty">Сущности из context-snapshot: —</string>
+    <string name="ha_entities_pending">Сущности из context-snapshot: пока не прочитаны (появятся после подключения и первого запроса контекста).</string>
+    <string name="ha_entities_list">Сущности из context-snapshot (%1$d): %2$s</string>
 
     <string name="audio_section_title">Диагностика звука</string>
     <string name="audio_section_note">Доступна только при остановленном движке. При запуске движка кнопки блокируются, чтобы не удерживать два AudioRecord одновременно.</string>
