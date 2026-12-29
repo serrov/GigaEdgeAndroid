@@ -23,11 +23,13 @@ Android 13+ с 64-битным ARM-процессором (`arm64-v8a`).
 
 ## Готовая сборка (APK)
 
-Для тех, кто не хочет собирать приложение сам, готовый APK лежит в репозитории:
+Для тех, кто не хочет собирать приложение сам, готовый APK прикреплён к релизу
+**[v0.6.1](https://github.com/serrov/GigaEdgeAndroid/releases/tag/v0.6.1)** и лежит в репозитории:
 
-- **[dist/GigaEdgeAndroid-0.6.1.apk](dist/GigaEdgeAndroid-0.6.1.apk)** — 51 187 504 байта (~48,8 МиБ)
+- **Скачать:** [GigaEdgeAndroid-0.6.1.apk (GitHub Releases)](https://github.com/serrov/GigaEdgeAndroid/releases/download/v0.6.1/GigaEdgeAndroid-0.6.1.apk)
+  (зеркало: [dist/GigaEdgeAndroid-0.6.1.apk](dist/GigaEdgeAndroid-0.6.1.apk)) — 51 187 504 байта (~48,8 МиБ)
 - SHA-256: `640e9994d8566df81fdf35483b2a278433481f03bcd901866ef69f9cfc4b3f70` (также в
-  [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt))
+  [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt) и в ассетах релиза)
 - versionCode 7 / versionName 0.6.1, `arm64-v8a`, Android 13+ (API 31+), targetSdk 34
 - подписан стандартным debug-ключом (`CN=Android Debug`) — обычная debug-сборка, достаточная для установки
   вручную; для публикации в Google Play понадобится отдельная release-подпись
