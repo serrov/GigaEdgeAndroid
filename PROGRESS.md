@@ -689,3 +689,27 @@
 
 - В context-snapshot приходят только имена areas, без стабильного `area_id`; используется нормализованный id с `stable_id=false`.
 - Для явного управления `current_room` требуется файл `config.gigaedge.mcp.yaml` рядом с `function_calling/model/config.yaml`; при обновлении модели его нужно перегенерировать (будет учтено в Model Manager).
+### POCO — результаты проверки Этапа 1
+
+- После включения на телефоне «Установка через USB» и «Отладка по USB (Настройки безопасности)»:
+  - `adb install -r app-debug.apk` → `Success`;
+  - установлен пакет `com.gigaedge.android` (versionCode 7 / 0.6.1, наш Stage 1 build);
+  - `pm grant RECORD_AUDIO` и `POST_NOTIFICATIONS` выполнены успешно;
+  - модели на месте: 80 файлов, 604 МиБ, 8 каталогов верхнего уровня.
+- **Test MCP (`virtual_house`, `http://192.168.1.237:8124/api/mcp/assist`):**
+  - на ПК запущен `house.py --host 0.0.0.0 --port 8124` (default `lake_house`);
+  - приложение подключилось: `MCP initialize ok: server=virtual-house version=1 protocol=2025-11-25`, `tools/list count=13`, `resources/read homeassistant://assist/context-snapshot bytes=5890`;
+  - `MainActivity` → «Настройки ассистента…» (кнопка через UI) открыла `SettingsActivity`;
+  - экран показал: `Каталог комнат получен из MCP: 8.`, Spinner содержит «Не задавать комнату» и 8 комнат (`Гостиная`, `Кухня`, `Ванная`, `Спальня`, `Гараж`, `Прихожая`, `Кабинет`, `Детская`); сохранённых комнат и предупреждений нет.
+- **Выбор и сохранение комнаты:**
+  - в Spinner выбрана `Кухня`, нажато «Сохранить комнату»;
+  - записан `assistant_prefs.xml`: `settings_schema_version=1`, `room_id=кухня`, `room_name=Кухня`, `reply_style=NORMAL`, `conversation_continuation_enabled=false`, `conversation_window_seconds=10`, `reply_output_mode=VOICE`, `wake_sensitivity=NORMAL`, `command_history_enabled=false`, `command_history_retention_days=7`, `noise_suppression_enabled=false`;
+  - UI показал предупреждение: «Настройка комнаты сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).»;
+  - до перезапуска `config.gigaedge.mcp.yaml` оставался с `current_room: ""` (как и задумано), после Stop/Start сгенерирован заново: `current_room: "Кухня"`; в logcat: `part function_calling registered (Stage 9 Test MCP, config.gigaedge.mcp.yaml)`.
+- **Local mode с сохранённой комнатой:**
+  - Test MCP выключен, перезапуск движка: `model is ready: ... (local dialogue, no MCP, no tools)`, `config.local_dialogue.yaml`; сеть/MCP не используются; комната не ломает запуск.
+- **Экран настроек без MCP:**
+  - после остановки движка и выключения Test MCP экран показывает: «MCP не подключён. Показана последняя сохранённая комната; список комнат появится после подключения к Test MCP или Home Assistant.» и «Сохранённая комната: Кухня».
+- **Не проверено на POCO:** голосовые фразы (включая приоритет явно названной комнаты над `current_room`), Home Assistant MCP (пользователь вводит токен сам), сценарий исчезновения комнаты из каталога.
+- **Очистка тестового состояния:** `assistant_prefs` и `test_mcp_prefs` удалены через `run-as` (тестовые настройки не остаются у пользователя); приложение остановлено, `virtual_house` остановлен; модели и APK сохранены на телефоне. Пользователь вводит HA-токен самостоятельно.
+- **Артефакты:** `logs/stage-01/test.log`, `gradle-test-build.log`, `gradle-build.log`, `settings-ui-catalog.xml`, `spinner-options.xml`, `settings-ui-after-save.xml`, `settings-ui-offline.xml`, `main-ui-initial.xml`, `test_mcp_prefs.xml`, `test_mcp_prefs_off.xml`.
