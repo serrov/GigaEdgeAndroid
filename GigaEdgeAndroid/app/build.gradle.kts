@@ -79,7 +79,11 @@ android {
         }
     }
 
-    sourceSets.getByName("main").jniLibs.srcDir(stagedJniLibs)
+    sourceSets.getByName("main") {
+        jniLibs.srcDir(stagedJniLibs)
+        // App-maintained model overrides (core/config.stage6.yaml, function_calling/model/config.local_dialogue.yaml).
+        assets.srcDirs(file("src/main/assets"), rootProject.file("model-overrides"))
+    }
 }
 
 tasks.named("preBuild").configure {

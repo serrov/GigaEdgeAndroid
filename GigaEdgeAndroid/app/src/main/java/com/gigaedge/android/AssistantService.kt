@@ -37,6 +37,10 @@ import com.gigaedge.android.history.HistoryExecutionMode
 import com.gigaedge.android.history.HistoryResultType
 import com.gigaedge.android.history.HistoryWakeSource
 import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
+import com.gigaedge.android.models.ModelCatalogException
+import com.gigaedge.android.models.ModelCatalogParser
+import com.gigaedge.android.models.ModelIntegrityChecker
+import com.gigaedge.android.models.ModelStorage
 import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
 import com.gigaedge.android.settings.ReplyOutputMode
@@ -156,6 +160,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         notificationManager = getSystemService(NotificationManager::class.java)
         audioManager = getSystemService(AudioManager::class.java)
         createNotificationChannel()
+        ModelStorage.recoverIfNeeded(this)
         beepPlayer.onPlaybackFinished = { outcome, durationMs ->
             mainHandler.post {
                 diagnosticsRecorder.recordLatency(
@@ -317,6 +322,38 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             return
         }
 
+        // Этап 7: не запускаем Runtime на отсутствующем/частичном/несовместимом комплекте моделей.
+        ModelStorage.recoverIfNeeded(this)
+        try {
+            val catalog = ModelCatalogParser.loadFromAssets(this)
+            val modelSet = catalog.primaryModelSet()
+            val modelReport = ModelIntegrityChecker.check(
+                modelDir = ModelStorage.modelDir(this),
+                manifestFile = ModelStorage.installManifestFile(this),
+                catalog = catalog,
+                modelSet = modelSet,
+                verifyHashes = false,
+                requireLocalOverrides = true,
+            )
+            if (!modelReport.usable) {
+                val reason = modelReport.errors.firstOrNull() ?: modelReport.summary()
+                releaseWakeLock()
+                abandonAudioFocus()
+                failEngine(getString(R.string.models_start_preflight_error, reason))
+                return
+            }
+        } catch (catalogError: ModelCatalogException) {
+            releaseWakeLock()
+            abandonAudioFocus()
+            failEngine(getString(R.string.models_start_catalog_error, catalogError.message ?: catalogError.code))
+            return
+        } catch (checkError: Exception) {
+            releaseWakeLock()
+            abandonAudioFocus()
+            failEngine(getString(R.string.models_start_catalog_error, checkError.javaClass.simpleName))
+            return
+        }
+
         // Этап 10: MCP-режим включается только явной настройкой пользователя.
         // Test MCP (virtual_house, без токена) и Home Assistant (реальный HA, токен)
         // взаимоисключающие; по умолчанию оба выключены — локальный диалог без сети.
@@ -365,7 +402,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         }
         val settings = AssistantSettingsRepository.load(this)
         try {
-            val modelRoot = File(modelDir())
+            val modelRoot = ModelStorage.modelDir(this)
             if (testMcpOn || haEnabled) {
                 RuntimeConfigOverrides.ensureMcpConfig(modelRoot, settings.roomName, settings.replyStyle)
             } else {
@@ -427,7 +464,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             abandonAudioFocus()
             return
         }
-        runtime.start(modelDir(), testMcpUrl, haUrl, haToken, caInfoPath, settings.replyOutputMode)
+        runtime.start(ModelStorage.modelDir(this).absolutePath, testMcpUrl, haUrl, haToken, caInfoPath, settings.replyOutputMode)
     }
 
     /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */
@@ -1103,11 +1140,6 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         for (listener in listeners.toList()) {
             listener.onSnapshot(updated)
         }
-    }
-
-    private fun modelDir(): String {
-        val root = getExternalFilesDir(null) ?: filesDir
-        return File(root, "model").absolutePath
     }
 
     companion object {

@@ -973,3 +973,64 @@
 - `output_latency_ms` для SILENT — null; для VOICE/BEEP измеряется до завершения воспроизведения, при отсутствии callback используется fallback 20 с (поле остаётся null).
 - `wake_source`: FOLLOW_UP для clarification follow-up (окно 60 с) и продолжения диалога; WAKE_WORD для wake word; MANUAL для остальных manual-активаций.
 - Имена устройств/сущностей и raw MCP arguments/results не сохраняются; отдельного переключателя для них нет (не требуется для базового журнала).
+## Этап 7 (0.7.0) — Менеджер моделей
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `f63ea72`
+- **Статус:** pinned-каталог с реальными SHA-256, HTTPS-клиент с redirect/LFS/Range-resume/backoff, foreground `ModelDownloadService` (`dataSync`), staging + атомарная установка/rollback, integrity checker, экран «Менеджер моделей» и preflight-проверка перед запуском AssistantService реализованы и проверены на POCO. Полный цикл обновления и отката выполнен на реальных файлах Hugging Face.
+
+### Pinned manifest
+
+- Источники: `ai-sage/GigaEdge-Models` @ `d73a095e41605a0c943b3058d37b63e62c77fb5f` и `ai-sage/GigaEdge-LLM` @ `90f4c04fa7611ecec7f8c9294d2055cf5070befc` (Hugging Face API tree/commit metadata, `logs/stage-07/hf/`).
+- `app/src/main/assets/model-catalog.json` (17 673 байта, SHA-256 `0cec2e0b5e161ed7e12a592403e0a72efcf5d7ab3846a256d80d3dc09be31b58`): schemaVersion 1, catalogVersion 1, sdkCompatibility `1.35–1.35`, model set `gigaedge-offline-assistant` версии `1.0.0-d73a095e-90f4c04f`, 7 обязательных частей (core, spotter, offline_assistant, asr, eou, tts, function_calling), 77 файлов, 632 334 018 байт.
+- Для каждого из 77 файлов зафиксированы точный repo-path, size и SHA-256. LFS-файлы сверены с `lfs.oid` HF; non-LFS — по git blob SHA-1 + вычисленный SHA-256; все файлы совпали с локальным backup модели (632 334 018 байт upstream-файлов).
+- App-maintained overrides (`core/config.stage6.yaml`, `function_calling/model/config.local_dialogue.yaml`) в manifest не входят (их нет в upstream), упаковываются в APK как assets через `rootProject.file("model-overrides")` и сохраняются/восстанавливаются при установке; корневой `meta.json` генерируется приложением как индекс частей.
+
+### Изменения
+
+- `models/ModelCatalog.kt`: парсер/валидатор каталога (schemaVersion, pinned revision только commit/tag, безопасные относительные пути, SHA-256 не пустой/нулевой, уникальные части/файлы, привязка пути к part id), проверка sdkCompatibility по правилу SDK (`major == 1`, `minor <= 35`); неизвестная схема → понятная ошибка `unsupported_catalog_schema`.
+- `models/ModelStorage.kt`: единый path resolver (`modelDir`, `model.staging/files`, `model.backup`, `model.trash`, `model-install.json`, `model-install.backup.json`) в `getExternalFilesDir(null)/files` с fallback на `filesDir`; atomic move/replace через `java.nio.file`; `recoverIfNeeded` возвращает backup на место при прерванном переключении; SHA-256 и свободное место.
+- `models/ModelInstallManifest.kt`: локальный manifest установленного комплекта (id/version/catalogVersion/installedAtUtc + список path/size/sha256), запись/чтение/валидация.
+- `models/ModelRepositoryClient.kt`: HTTPS-only клиент HF (`/repo/resolve/<revision>/<path>`), ручная цепочка redirects (лимит 5, только HTTPS), `Accept-Encoding: identity`, потоковая запись в `.part`, resume через `Range` только при корректном `206` + `Content-Range` (иначе удаление part и повтор с нуля; `416` и игнор Range → restart), retry на 429/408/5xx с ограниченным backoff (1/2/4 с, `Retry-After` до 5 с), отмена с сохранением `.part`, ошибки `size_mismatch`/`incomplete_download`/`network_error`/`http_<code>`.
+- `models/ModelDownloadService.kt` + `ModelDownloadState.kt`: foreground-сервис `dataSync` (permission `FOREGROUND_SERVICE_DATA_SYNC`), уведомление с прогрессом/скоростью/текущим файлом и действием Cancel, partial WakeLock, проверка свободного места с запасом 32 МБ, проверка SHA-256 каждого файла до перехода к установке, подготовка overrides/meta.json, структурная проверка staging, атомарная установка, статусы RUNNING/VERIFYING/INSTALLING/SUCCESS/CANCELLED/ERROR.
+- `models/ModelInstaller.kt`: сохранение текущих overrides (или копирование из assets), генерация корневого `meta.json`, staging manifest, атомарная замена каталога с сохранением backup и backup-manifest, rollback на предыдущий комплект, удаление комплекта и staging/backup; `ModelInstallException` с кодами.
+- `models/ModelIntegrityChecker.kt`: проверка наличия/размера/SHA-256 файлов (по локальному install manifest, а для legacy-установки без manifest — по pinned-каталогу), required parts/каталогов, `meta.json` частей и ссылок на конфиги, корневого `meta.json`, GGUF magic, локальных overrides, `lib_version` всех YAML-конфигов по правилу Runtime 1.35, совместимости каталога; состояния NOT_INSTALLED/INSTALLED/UPDATE_AVAILABLE/CORRUPTED/INCOMPATIBLE; не запускает инференс.
+- `models/ModelsActivity.kt` + `activity_models.xml` + `item_model_part.xml` + строки: статус комплекта/версии/SDK/файлы/размер/свободное место, legacy-примечание, список 7 компонентов с состоянием, версией и размером, кнопки «Проверить модели» (полный SHA-256 с прогрессом), «Скачать/Обновить/Переустановить/Восстановить модели», Cancel, «Откатиться на предыдущий комплект», «Удалить модели», подтверждение остановки AssistantService перед операциями, progress card, backup-статус.
+- `MainActivity.kt` + `activity_main.xml`: кнопка «Модели…», `ModelStorage.recoverIfNeeded` при запуске.
+- `AssistantService.kt`: preflight `ModelIntegrityChecker.check` (quick, без полного SHA) перед созданием Runtime; частичный/повреждённый/несовместимый комплект → понятная ошибка запуска со ссылкой на «Модели…»; `modelDir` переведён на `ModelStorage.modelDir`; recovery при создании сервиса.
+- `DiagnosticsInfoCollector.kt`: `modelRoot` использует единый `ModelStorage.modelDir`.
+- `AndroidManifest.xml`: permission `FOREGROUND_SERVICE_DATA_SYNC`, activity `ModelsActivity`, service `ModelDownloadService` с `foregroundServiceType="dataSync"`.
+- `app/build.gradle.kts`: assets srcDirs `src/main/assets` + `rootProject.file("model-overrides")`.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **104**, 0 failures/errors (+23 к Этапу 6):
+  - `ModelCatalogTest` — 4 (реальный asset: 7 частей, 77 файлов, 632 334 018 байт, pinned revisions, LFS SHA-256 GGUF; sdk compatibility; unknown schema; unpinned/unsafe/zero SHA);
+  - `ModelInstallManifestTest` — 2;
+  - `ModelRepositoryClientTest` — 11 (direct, redirect chain, too many redirects, HTTPS-only, Range resume 206, ignore Range 200 restart, invalid Content-Range/416 restart, 429+503 retry/backoff, exhausted retries, cancel keeps partial `.part`, oversized/incomplete body);
+  - `ModelIntegrityCheckerTest` — 6 (valid legacy, not installed, SHA mismatch по части, отсутствующий override/битый GGUF/meta, несовместимый lib_version/каталог, manifest версии 0.9.0 → UPDATE_AVAILABLE + SHA-проверка по manifest);
+  - прежние тесты Этапов 1–6 без регрессий.
+- APK: 52 078 855 байт, SHA-256 `E6643612E273B20C9A23CC3C1BF89962C0802897EB2E9D5A821988309EAFCA75`. В APK нет весов моделей: assets содержит только `cacert.pem`, `model-catalog.json`, `core/config.stage6.yaml`, `function_calling/model/config.local_dialogue.yaml`.
+- Артефакты: `logs/stage-07/` (`gradle-test-build.log`, `hf/` ответы HF API, `build_catalog.py`, `model-catalog.json`, `model-install-legacy.json`, `phone-model-install-after-update.json`, скриншоты/XML `models-*`, `after-update.png`, `after-rollback.png`, `after-cancel2.png`).
+
+### POCO — результаты проверки Этапа 7
+
+- Установлен APK, существующая модель (604 МиБ, 80 файлов) сохранена. **Экран «Менеджер моделей»:** legacy-комплект без install manifest определён как `Установлена` по pinned-каталогу (80 файлов, 603.1 МБ, свободно ~200 ГБ, 7 компонентов с версиями конфигов: core `offline_assistant.core.oss.1.0.0`, spotter `spotter.gigaezh.1.0.0`, offline_assistant/asr/eou/tts/function_calling — свои версии; примечание об отсутствии локального manifest).
+- **Полная проверка:** кнопка «Проверить модели» → «Полная проверка SHA-256 пройдена: 77/77 файлов.» (без запуска инференса).
+- **Обновление с реальной загрузкой HF:** в `files/model-install.json` подставлен локальный manifest старой версии `0.9.0-legacy` (80 файлов) и тестовые настройки (комната «Кухня», стиль `DETAILED`, wake `HIGH`). UI показал `Обновление доступно`, установленная версия `0.9.0-legacy`, доступная `1.0.0-d73a095e-90f4c04f`, кнопку «Обновить модели (603.0 МБ)». Загрузка с `huggingface.co` по HTTPS (LFS) прошла полностью: прогресс в UI/уведомлении (`1% … 85%`, текущий файл, скорость), итог «Модели установлены: версия 1.0.0-d73a095e-90f4c04f». После обновления: `model-install.json` версии 1.0.0 (80 файлов, включая `meta.json` и overrides), `model.backup` и `model-install.backup.json` сохранены, staging удалён, MD5 обоих overrides не изменились (`a6e73c0c…`, `bfe5e6c1…`), настройки `room_name=Кухня` и `reply_style=DETAILED` сохранились.
+- **Откат:** кнопка «Откатиться на предыдущий комплект» → подтверждение → статус «Выполнен откат на предыдущий комплект.», `model.backup`/`model-install.backup.json`/staging удалены, восстановлен manifest `0.9.0-legacy`, overrides и настройки не изменились.
+- **Cancel + Resume:** запущена переустановка; через ~8 с нажата «Отменить загрузку» → в логе `model download cancel requested` / `model download cancelled; partial files kept for resume`, статус «Загрузка отменена. Частичные файлы сохранены для возобновления.», в `model.staging/files` сохранены уже загруженные файлы (core, spotter, offline_assistant, ~11 МБ), рабочий комплект не тронут. Повторный запуск переиспользовал staging и завершился успешно (`model set installed successfully`, ~58 с), после чего staging удалён.
+- **Preflight AssistantService:** при удалённом `spotter/model/hotword.tflite` запуск ассистента отклонён с понятным статусом «Модели не готовы к запуску: Файл отсутствует: spotter/model/hotword.tflite. Откройте «Модели…» и проверьте или скачайте комплект.» (лог + errorText UI). Файл восстановлен из backup-копии (MD5 `485d71a2117c2af01c778f337e47187e`).
+- **Локальный запуск после обновления:** `runtime configs prepared: room_selected=true, reply_style=DETAILED, wake_sensitivity=HIGH, wake_threshold=0.480`; зарегистрированы spotter, offline_assistant, asr, eou, tts, function_calling (local dialogue); `model is ready: tts=1, function_calling=1 (local dialogue, no MCP, no tools)`; `engine ready: continuous listening active`.
+- **Не проверено на POCO (покрыто unit-тестами с локальным HTTP-сервером):** неверный SHA-256 ответа, нехватка места, 429/5xx, слишком много redirects, некорректный Content-Range/416; действие Cancel из уведомления (проверена кнопка Cancel в UI); сценарий обновления проверен при подставленном manifest старой версии (в каталоге закреплён один актуальный model set), при этом сама загрузка, SHA-проверка, staging, backup и rollback выполнены на реальных файлах HF.
+- **Очистка:** тестовые prefs, `model-install*.json`, `model.backup`, `model.staging`, производные `config.gigaedge.*.yaml` и временные файлы удалены; модель на месте (80 файлов, 604 МиБ, исходные MD5 `spotter/model/config.yaml cb404a…` и `hotword.tflite 485d71…`, overrides на месте); приложение остановлено; установлен финальный APK Этапа 7.
+
+### Ограничения
+
+- В манифесте закреплён один актуальный model set; «обновление» появляется при отличии версии локального install manifest от версии каталога; новый каталог поставляется с новой версией APK. Хранится один предыдущий комплект для отката.
+- Все 7 частей, включая TTS, помечены `required: true` (TTS не удаляется автоматически в BEEP/SILENT; удаление возможно только для всего комплекта явным действием).
+- Проверка `lib_version` повторяет правило SDK `CheckIfCompatible` (major 1, minor ≤ 1.35), т.к. отдельного публичного API версии в установленных заголовках SDK нет; инференс при проверке не запускается.
+- При прерванном переключении каталогов `recoverIfNeeded` возвращает backup на место при следующем запуске приложения/сервиса; staging с частично скачанными файлами сохраняется для resume.
+- Ошибки/повреждения staging не заменяют рабочий комплект: установка выполняется только после полной SHA-256 и структурной проверки.

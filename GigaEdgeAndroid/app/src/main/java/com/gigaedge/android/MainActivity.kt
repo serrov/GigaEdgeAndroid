@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var assistantSettingsButton: Button
     private lateinit var diagnosticsButton: Button
     private lateinit var historyButton: Button
+    private lateinit var modelsButton: Button
 
     private lateinit var micStatusText: TextView
     private lateinit var audioLevelBar: ProgressBar
@@ -186,6 +187,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        com.gigaedge.android.models.ModelStorage.recoverIfNeeded(this)
         val historySettings = com.gigaedge.android.settings.AssistantSettingsRepository.load(this)
         if (historySettings.commandHistoryEnabled) {
             com.gigaedge.android.history.CommandHistoryRepository.getInstance(applicationContext)
@@ -228,6 +230,10 @@ class MainActivity : Activity() {
         historyButton = findViewById(R.id.historyButton)
         historyButton.setOnClickListener {
             startActivity(Intent(this, com.gigaedge.android.history.CommandHistoryActivity::class.java))
+        }
+        modelsButton = findViewById(R.id.modelsButton)
+        modelsButton.setOnClickListener {
+            startActivity(Intent(this, com.gigaedge.android.models.ModelsActivity::class.java))
         }
         updateHaSummary()
 

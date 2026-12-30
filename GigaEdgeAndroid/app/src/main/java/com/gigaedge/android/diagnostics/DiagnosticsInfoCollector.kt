@@ -19,10 +19,7 @@ object DiagnosticsInfoCollector {
         return format.format(Date())
     }
 
-    fun modelRoot(context: Context): File {
-        val root = context.getExternalFilesDir(null) ?: context.filesDir
-        return File(root, "model")
-    }
+    fun modelRoot(context: Context): File = com.gigaedge.android.models.ModelStorage.modelDir(context)
 
     fun appInfo(context: Context): ExportAppInfo {
         return try {
