@@ -9,8 +9,10 @@ import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.Spinner
@@ -39,13 +41,23 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var replyVoiceRadio: RadioButton
     private lateinit var replyBeepRadio: RadioButton
     private lateinit var replySilentRadio: RadioButton
+    private lateinit var replyStyleGroup: RadioGroup
+    private lateinit var styleShortRadio: RadioButton
+    private lateinit var styleNormalRadio: RadioButton
+    private lateinit var styleDetailedRadio: RadioButton
+    private lateinit var replyStyleActionStatusText: TextView
     private lateinit var replyActionStatusText: TextView
+    private lateinit var continuationSwitch: CheckBox
+    private lateinit var continuationWindowSpinner: Spinner
+    private lateinit var continuationActionStatusText: TextView
     private lateinit var backButton: Button
 
     private var assistantService: AssistantService? = null
     private var serviceBound = false
     private var lastPhase: AssistantService.Phase? = null
     private var loadingReplyMode = false
+    private var loadingReplyStyle = false
+    private var loadingContinuation = false
 
     private var savedSettings: AssistantSettings = AssistantSettings()
     private var roomOptions: List<RoomOption> = emptyList()
@@ -86,14 +98,43 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         replyVoiceRadio = findViewById(R.id.replyVoiceRadio)
         replyBeepRadio = findViewById(R.id.replyBeepRadio)
         replySilentRadio = findViewById(R.id.replySilentRadio)
+        replyStyleGroup = findViewById(R.id.replyStyleGroup)
+        styleShortRadio = findViewById(R.id.styleShortRadio)
+        styleNormalRadio = findViewById(R.id.styleNormalRadio)
+        styleDetailedRadio = findViewById(R.id.styleDetailedRadio)
+        replyStyleActionStatusText = findViewById(R.id.replyStyleActionStatusText)
         replyActionStatusText = findViewById(R.id.replyActionStatusText)
+        continuationSwitch = findViewById(R.id.continuationSwitch)
+        continuationWindowSpinner = findViewById(R.id.continuationWindowSpinner)
+        continuationActionStatusText = findViewById(R.id.continuationActionStatusText)
         backButton = findViewById(R.id.settingsBackButton)
 
         savedSettings = AssistantSettingsRepository.load(this)
         refreshRoomCatalog()
         renderReplyMode()
+        renderReplyStyle()
+        renderContinuation()
         replyModeGroup.setOnCheckedChangeListener { _, checkedId ->
             if (!loadingReplyMode) saveReplyMode(checkedId)
+        }
+        replyStyleGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (!loadingReplyStyle) saveReplyStyle(checkedId)
+        }
+        continuationSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!loadingContinuation) saveContinuation(checked, selectedContinuationWindow())
+        }
+        continuationWindowSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val window = WINDOW_SECONDS[position.coerceIn(0, WINDOW_SECONDS.lastIndex)]
+                if (!loadingContinuation &&
+                    (window != savedSettings.conversationWindowSeconds ||
+                        continuationSwitch.isChecked != savedSettings.conversationContinuationEnabled)
+                ) {
+                    saveContinuation(continuationSwitch.isChecked, window)
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
 
         roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
@@ -282,6 +323,90 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         }
     }
 
+    private fun renderReplyStyle() {
+        loadingReplyStyle = true
+        replyStyleGroup.check(
+            when (savedSettings.replyStyle) {
+                ReplyStyle.SHORT -> R.id.styleShortRadio
+                ReplyStyle.NORMAL -> R.id.styleNormalRadio
+                ReplyStyle.DETAILED -> R.id.styleDetailedRadio
+            }
+        )
+        loadingReplyStyle = false
+    }
+
+    private fun saveReplyStyle(checkedId: Int) {
+        val style = when (checkedId) {
+            R.id.styleShortRadio -> ReplyStyle.SHORT
+            R.id.styleNormalRadio -> ReplyStyle.NORMAL
+            R.id.styleDetailedRadio -> ReplyStyle.DETAILED
+            else -> return
+        }
+        val updated = savedSettings.copy(replyStyle = style)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            replyStyleActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_style_saved_restart
+                else R.string.settings_style_saved_offline
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "reply style save failed: ${error.javaClass.simpleName}")
+            replyStyleActionStatusText.text = getString(
+                R.string.settings_style_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun renderContinuation() {
+        loadingContinuation = true
+        continuationSwitch.isChecked = savedSettings.conversationContinuationEnabled
+        val labels = WINDOW_SECONDS.map { seconds ->
+            when (seconds) {
+                5 -> getString(R.string.settings_continuation_window_5)
+                10 -> getString(R.string.settings_continuation_window_10)
+                else -> getString(R.string.settings_continuation_window_20)
+            }
+        }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        continuationWindowSpinner.adapter = adapter
+        val index = WINDOW_SECONDS.indexOf(savedSettings.conversationWindowSeconds)
+            .takeIf { it >= 0 } ?: WINDOW_SECONDS.indexOf(10)
+        continuationWindowSpinner.setSelection(index, false)
+        continuationWindowSpinner.isEnabled = savedSettings.conversationContinuationEnabled
+        loadingContinuation = false
+    }
+
+    private fun selectedContinuationWindow(): Int {
+        val position = continuationWindowSpinner.selectedItemPosition
+        return WINDOW_SECONDS.getOrElse(position) { 10 }
+    }
+
+    private fun saveContinuation(enabled: Boolean, windowSeconds: Int) {
+        val normalizedWindow = if (windowSeconds in WINDOW_SECONDS) windowSeconds else 10
+        val updated = savedSettings.copy(
+            conversationContinuationEnabled = enabled,
+            conversationWindowSeconds = normalizedWindow,
+        )
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            continuationWindowSpinner.isEnabled = enabled
+            continuationActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_continuation_saved_restart
+                else R.string.settings_continuation_saved_offline
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "continuation setting save failed: ${error.javaClass.simpleName}")
+            continuationActionStatusText.text = getString(
+                R.string.settings_continuation_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
     private fun isEngineActive(): Boolean {
         val phase = assistantService?.currentSnapshot()?.phase
         return phase == AssistantService.Phase.LOADING ||
@@ -294,5 +419,6 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
 
     companion object {
         private const val TAG = "GigaEdgeSettings"
+        private val WINDOW_SECONDS = listOf(5, 10, 20)
     }
 }

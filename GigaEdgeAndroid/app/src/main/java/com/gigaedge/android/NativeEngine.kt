@@ -46,6 +46,12 @@ internal object NativeEngine {
     /** PCM16 16 кГц, моно; длина обычно 800 сэмплов (50 мс). */
     external fun nativePushAudio(handle: Long, pcm: ShortArray, length: Int)
 
+    /** Одноразовый manual_activation на следующем аудиотике (окно продолжения диалога). */
+    external fun nativeRequestManualActivation(handle: Long)
+
+    /** Одноразовый cancel_session на следующем аудиотике (истечение окна продолжения). */
+    external fun nativeRequestCancelSession(handle: Long)
+
     /** [kind, text] или null, если событий нет; kind="outcome" несёт SUCCESS/ERROR/CLARIFICATION/UNKNOWN. */
     external fun nativePollEvent(handle: Long): Array<String>?
 

@@ -148,6 +148,10 @@ constexpr char kHomeAssistantServerId[] = "ha";
 // App-managed copy of function_calling/model/config.yaml with ha_catalog.current_room applied.
 // Must match RuntimeConfigOverrides.MCP_ROOM_CONFIG_NAME.
 constexpr char kMcpRoomConfigName[] = "config.gigaedge.mcp.yaml";
+// App-managed local dialogue config with ReplyStyle system prompt.
+constexpr char kLocalStyleConfigName[] = "config.gigaedge.local.yaml";
+// App-managed offline_assistant config with the conversation-window session timer.
+constexpr char kContinuationConfigName[] = "config.gigaedge.continuation.yaml";
 constexpr std::size_t kMcpConnectTimeoutMs = 8000;
 constexpr std::size_t kHaConnectTimeoutMs = 15000;
 
@@ -699,10 +703,24 @@ public:
               "function_calling override config is missing: function_calling/model/config.local_dialogue.yaml"
             );
           }
-          part.versions["function_calling"] = SubmodelVersion{"config.local_dialogue.yaml"};
+          std::string local_config = "config.local_dialogue.yaml";
+          if (std::filesystem::exists(part_dir / "model" / kLocalStyleConfigName)) {
+            local_config = kLocalStyleConfigName;
+          }
+          part.versions["function_calling"] = SubmodelVersion{local_config};
           has_function_calling = true;
-          LOGI("part function_calling registered (Stage 7 local dialogue, config.local_dialogue.yaml)");
+          LOGI(
+            "part function_calling registered (Stage 7 local dialogue, %s)",
+            local_config.c_str()
+          );
         }
+      } else if (part_name == "offline_assistant") {
+        std::string continuation_config = "config.yaml";
+        if (std::filesystem::exists(part_dir / "model" / kContinuationConfigName)) {
+          continuation_config = kContinuationConfigName;
+        }
+        part.versions["offline_assistant"] = SubmodelVersion{continuation_config};
+        LOGI("part offline_assistant registered (%s)", continuation_config.c_str());
       } else {
         LOGI("part %s registered", part_id);
       }
@@ -991,6 +1009,14 @@ public:
     return Json::writeString(builder, root);
   }
 
+  void RequestManualActivation() {
+    manual_activation_requested_.store(true);
+  }
+
+  void RequestCancelSession() {
+    cancel_session_requested_.store(true);
+  }
+
   void Start() {
     running_.store(true);
     LOGI("engine started");
@@ -998,6 +1024,8 @@ public:
 
   void Stop() {
     running_.store(false);
+    manual_activation_requested_.store(false);
+    cancel_session_requested_.store(false);
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       tts_.clear();
@@ -1053,11 +1081,13 @@ public:
       return;
     }
     const int32_t chunk_id = ++chunk_id_;
+    const bool manual_activation = manual_activation_requested_.exchange(false);
+    const bool cancel_session = cancel_session_requested_.exchange(false);
     try {
       runtime_->Push<std::vector<float>>({}, "audio", std::move(samples), chunk_id);
       runtime_->Push<std::string>({}, "debug_text", std::string{}, chunk_id);
-      runtime_->Push<bool>({}, "manual_activation", false, chunk_id);
-      runtime_->Push<bool>({}, "cancel_session", false, chunk_id);
+      runtime_->Push<bool>({}, "manual_activation", manual_activation, chunk_id);
+      runtime_->Push<bool>({}, "cancel_session", cancel_session, chunk_id);
       runtime_->Push<bool>({}, "dialogue_reset", false, chunk_id);
     } catch (const std::exception& error) {
       running_.store(false);
@@ -1129,6 +1159,8 @@ private:
   std::atomic<bool> running_{false};
   std::atomic<int> last_tts_sample_rate_{24000};
   std::atomic<bool> tool_error_in_turn_{false};
+  std::atomic<bool> manual_activation_requested_{false};
+  std::atomic<bool> cancel_session_requested_{false};
 
   std::mutex push_mutex_;
   int32_t chunk_id_ = 0;
@@ -1271,6 +1303,24 @@ JNIEXPORT void JNICALL
 Java_com_gigaedge_android_NativeEngine_nativeDestroy(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
   if (Engine* engine = FromHandle(handle)) {
     delete engine;
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeRequestManualActivation(
+  JNIEnv* /*env*/, jobject /*thiz*/, jlong handle
+) {
+  if (Engine* engine = FromHandle(handle)) {
+    engine->RequestManualActivation();
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeRequestCancelSession(
+  JNIEnv* /*env*/, jobject /*thiz*/, jlong handle
+) {
+  if (Engine* engine = FromHandle(handle)) {
+    engine->RequestCancelSession();
   }
 }
 

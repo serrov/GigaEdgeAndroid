@@ -166,6 +166,14 @@
     <string name="settings_reply_saved_restart">Режим ответа сохранён. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
     <string name="settings_reply_saved_offline">Режим ответа сохранён и будет применён при следующем запуске ассистента.</string>
     <string name="settings_reply_error_save">Не удалось сохранить режим ответа: %1$s</string>
+    <string name="settings_style_title">Стиль ответов</string>
+    <string name="settings_style_note">Влияет на формулировку ответа локальной LLM и Home Assistant MCP; команды и tool calls не меняются.</string>
+    <string name="settings_style_short">Кратко</string>
+    <string name="settings_style_normal">Обычный</string>
+    <string name="settings_style_detailed">Подробно</string>
+    <string name="settings_style_saved_restart">Стиль ответов сохранён. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
+    <string name="settings_style_saved_offline">Стиль ответов сохранён и будет применён при следующем запуске ассистента.</string>
+    <string name="settings_style_error_save">Не удалось сохранить стиль ответов: %1$s</string>
     <string name="settings_room_title">Комната телефона</string>
     <string name="settings_room_note">Комната из каталога подключённого MCP используется как current_room для команд без указания помещения. Явно названная в фразе комната имеет приоритет.</string>
     <string name="settings_room_none">Не задавать комнату</string>
@@ -184,4 +192,17 @@
     <string name="settings_room_error_save">Не удалось сохранить настройки комнаты: %1$s</string>
     <string name="settings_room_saved_offline">Настройка комнаты сохранена и будет применена при следующем запуске ассистента.</string>
     <string name="assistant_room_override_error">Не удалось подготовить конфигурацию комнаты: %1$s</string>
+    <string name="assistant_runtime_config_error">Не удалось подготовить конфигурацию ассистента: %1$s</string>
+    <string name="continuation_status_format">Продолжение диалога · осталось %1$d с</string>
+    <string name="settings_continuation_title">Продолжение диалога</string>
+    <string name="settings_continuation_note">После успешного ответа ассистент временно принимает следующую команду без повторного произнесения Wake Word. Уточняющий вопрос всегда продолжается по логике ассистента.</string>
+    <string name="settings_continuation_switch">Продолжать диалог без повторного Wake Word</string>
+    <string name="settings_continuation_window_label">Окно продолжения</string>
+    <string name="settings_continuation_window_5">5 секунд</string>
+    <string name="settings_continuation_window_10">10 секунд</string>
+    <string name="settings_continuation_window_20">20 секунд</string>
+    <string name="settings_continuation_saved">Настройка продолжения диалога сохранена.</string>
+    <string name="settings_continuation_saved_restart">Настройка продолжения диалога сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
+    <string name="settings_continuation_saved_offline">Настройка продолжения диалога сохранена и будет применена при следующем запуске ассистента.</string>
+    <string name="settings_continuation_error_save">Не удалось сохранить настройку продолжения диалога: %1$s</string>
 </resources>

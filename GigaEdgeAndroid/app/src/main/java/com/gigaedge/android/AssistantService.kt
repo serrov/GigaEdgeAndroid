@@ -19,12 +19,16 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import com.gigaedge.android.audio.BeepPlayer
 import com.gigaedge.android.audio.ReplyOutputController
+import com.gigaedge.android.dialogue.ConversationWindowController
 import com.gigaedge.android.dialogue.ReplyOutcome
 import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
+import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
+import com.gigaedge.android.settings.ReplyOutputMode
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -63,6 +67,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         val ttsRate: Int = 0,
         val micLevel: Int = 0,
         val replyOutcome: ReplyOutcome? = null,
+        val continuationRemainingSeconds: Int? = null,
     )
 
     fun interface UiListener {
@@ -83,6 +88,19 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     }
     private val beepPlayer = BeepPlayer()
     private val replyOutputController = ReplyOutputController(beepPlayer)
+    private val conversationWindow = ConversationWindowController {
+        SystemClock.elapsedRealtime()
+    }
+    @Volatile
+    private var activeSettings: AssistantSettings? = null
+    @Volatile
+    private var lastReplyOutcome: ReplyOutcome? = null
+    private val delayedContinuationOpen = Runnable { openContinuationWindowIfEligible() }
+    private val continuationTickRunnable = object : Runnable {
+        override fun run() {
+            updateContinuationWindow()
+        }
+    }
 
     @Volatile
     private var controller: NativeRuntimeController? = null
@@ -140,9 +158,13 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 }
             }
         }
+        closeContinuationWindow(cancelSession = false)
+        activeSettings = null
+        lastReplyOutcome = null
         releaseWakeLock()
         abandonAudioFocus()
         replyOutputController.close()
+        mainHandler.removeCallbacksAndMessages(null)
         engineExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -186,6 +208,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         stopping.set(false)
         Log.i(TAG, "start requested")
         pausedForFocus = false
+        closeContinuationWindow(cancelSession = false)
+        lastReplyOutcome = null
         updateSnapshot { Snapshot(phase = Phase.LOADING) }
         val foregroundOk = startForegroundWithNotification(
             buildNotification(getString(R.string.notif_text_loading))
@@ -270,26 +294,37 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             caInfoPath = caPath
         }
         val settings = AssistantSettingsRepository.load(this)
-        if (testMcpOn || haEnabled) {
-            try {
-                RuntimeConfigOverrides.ensureMcpRoomConfig(File(modelDir()), settings.roomName)
-                Log.i(
-                    TAG,
-                    "mcp runtime config prepared: room_selected=${!settings.roomName.isNullOrBlank()}"
-                )
-            } catch (error: Exception) {
-                Log.e(TAG, "mcp runtime config failed: ${error.javaClass.simpleName}")
-                releaseWakeLock()
-                abandonAudioFocus()
-                failEngine(
-                    getString(
-                        R.string.assistant_room_override_error,
-                        error.message ?: error.javaClass.simpleName
-                    )
-                )
-                return
+        try {
+            val modelRoot = File(modelDir())
+            if (testMcpOn || haEnabled) {
+                RuntimeConfigOverrides.ensureMcpConfig(modelRoot, settings.roomName, settings.replyStyle)
+            } else {
+                RuntimeConfigOverrides.ensureLocalStyleConfig(modelRoot, settings.replyStyle)
             }
+            RuntimeConfigOverrides.ensureContinuationConfig(
+                modelRoot,
+                if (settings.conversationContinuationEnabled) settings.conversationWindowSeconds else null
+            )
+            Log.i(
+                TAG,
+                "runtime configs prepared: room_selected=${!settings.roomName.isNullOrBlank()}, " +
+                    "reply_style=${settings.replyStyle.name}, " +
+                    "continuation=${settings.conversationContinuationEnabled}"
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "runtime configs failed: ${error.javaClass.simpleName}")
+            releaseWakeLock()
+            abandonAudioFocus()
+            failEngine(
+                getString(
+                    R.string.assistant_runtime_config_error,
+                    error.message ?: error.javaClass.simpleName
+                )
+            )
+            return
         }
+        activeSettings = settings
+        lastReplyOutcome = null
         replyOutputController.setMode(settings.replyOutputMode)
         Log.i(
             TAG,
@@ -318,6 +353,9 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */
     private fun teardownEngine() {
+        closeContinuationWindow(cancelSession = false)
+        activeSettings = null
+        lastReplyOutcome = null
         stopController()
         releaseWakeLock()
         abandonAudioFocus()
@@ -344,6 +382,9 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     private fun failEngine(message: String) {
         if (stopping.get()) return
+        closeContinuationWindow(cancelSession = false)
+        activeSettings = null
+        lastReplyOutcome = null
         Log.e(TAG, "engine failure: $message")
         val apply = Runnable {
             updateSnapshot { Snapshot(phase = Phase.ERROR, error = message) }
@@ -557,9 +598,11 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 error = null,
                 wakeDetected = false,
                 ttsPhase = TtsPhase.IDLE,
-                replyOutcome = null
+                replyOutcome = null,
+                continuationRemainingSeconds = null
             )
         }
+        lastReplyOutcome = null
         updateNotification(getString(R.string.notif_text_listening))
     }
 
@@ -569,27 +612,54 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onEngineStopped() {
         if (stopping.get() || pausedForFocus || snapshot.phase == Phase.ERROR) return
-        updateSnapshot { it.copy(phase = Phase.IDLE, ttsPhase = TtsPhase.IDLE, wakeDetected = false) }
+        closeContinuationWindow(cancelSession = false)
+        activeSettings = null
+        lastReplyOutcome = null
+        updateSnapshot {
+            it.copy(
+                phase = Phase.IDLE,
+                ttsPhase = TtsPhase.IDLE,
+                wakeDetected = false,
+                continuationRemainingSeconds = null
+            )
+        }
         updateNotification(getString(R.string.notif_text_loading))
     }
 
-    override fun onWakeWord() {
+    override fun onWakeWord(manual: Boolean) {
+        if (!manual) {
+            closeContinuationWindow(cancelSession = false)
+        }
         updateSnapshot { it.copy(wakeDetected = true) }
     }
 
     override fun onTranscript(text: String) {
+        closeContinuationWindow(cancelSession = false)
         updateSnapshot { it.copy(transcript = text) }
     }
 
     override fun onReply(text: String) {
+        closeContinuationWindow(cancelSession = false)
         updateSnapshot { it.copy(reply = text) }
     }
 
     override fun onReplyOutcome(outcome: ReplyOutcome) {
+        lastReplyOutcome = outcome
+        closeContinuationWindow(cancelSession = false)
         updateSnapshot { it.copy(replyOutcome = outcome) }
         val activeController = controller
-        replyOutputController.onReplyOutcome(outcome) { durationMs ->
+        val settings = activeSettings
+        val beepDuration = replyOutputController.onReplyOutcome(outcome) { durationMs ->
             activeController?.suppressInputFor(durationMs)
+        }
+        if (outcome == ReplyOutcome.SUCCESS && settings?.conversationContinuationEnabled == true) {
+            when (settings.replyOutputMode) {
+                ReplyOutputMode.SILENT -> scheduleContinuationOpen(0L)
+                ReplyOutputMode.BEEP -> scheduleContinuationOpen(
+                    beepDuration.coerceAtLeast(0L) + BEEP_TO_CONTINUATION_DELAY_MS
+                )
+                ReplyOutputMode.VOICE -> Unit // ждём завершения TTS (onTtsStopped)
+            }
         }
     }
 
@@ -599,6 +669,89 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onTtsStopped() {
         updateSnapshot { it.copy(ttsPhase = TtsPhase.DONE) }
+        val settings = activeSettings
+        if (!stopping.get() &&
+            snapshot.phase == Phase.RUNNING &&
+            lastReplyOutcome == ReplyOutcome.SUCCESS &&
+            settings?.conversationContinuationEnabled == true &&
+            settings.replyOutputMode == ReplyOutputMode.VOICE
+        ) {
+            scheduleContinuationOpen(0L)
+        }
+    }
+
+    private fun scheduleContinuationOpen(delayMs: Long) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { scheduleContinuationOpen(delayMs) }
+            return
+        }
+        mainHandler.removeCallbacks(delayedContinuationOpen)
+        if (delayMs <= 0L) {
+            openContinuationWindowIfEligible()
+        } else {
+            mainHandler.postDelayed(delayedContinuationOpen, delayMs)
+        }
+    }
+
+    private fun openContinuationWindowIfEligible() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { openContinuationWindowIfEligible() }
+            return
+        }
+        val settings = activeSettings ?: return
+        if (stopping.get() || !settings.conversationContinuationEnabled) return
+        if (lastReplyOutcome != ReplyOutcome.SUCCESS) return
+        if (snapshot.phase != Phase.RUNNING) return
+        val activeController = controller ?: return
+        if (conversationWindow.isOpen) return
+        if (!conversationWindow.open(settings.conversationWindowSeconds)) return
+        activeController.requestManualActivation()
+        Log.i(TAG, "conversation window opened: seconds=${settings.conversationWindowSeconds}")
+        updateSnapshot { it.copy(continuationRemainingSeconds = conversationWindow.remainingSeconds()) }
+        mainHandler.removeCallbacks(continuationTickRunnable)
+        mainHandler.postDelayed(continuationTickRunnable, CONTINUATION_TICK_MS)
+    }
+
+    private fun updateContinuationWindow() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { updateContinuationWindow() }
+            return
+        }
+        if (!conversationWindow.isOpen) {
+            if (snapshot.continuationRemainingSeconds != null) {
+                updateSnapshot { it.copy(continuationRemainingSeconds = null) }
+            }
+            return
+        }
+        if (conversationWindow.consumeExpired()) {
+            controller?.requestCancelSession()
+            Log.i(TAG, "conversation window expired: cancel_session requested")
+            updateSnapshot { it.copy(continuationRemainingSeconds = null) }
+            return
+        }
+        val remaining = conversationWindow.remainingSeconds().coerceAtLeast(1)
+        if (snapshot.continuationRemainingSeconds != remaining) {
+            updateSnapshot { it.copy(continuationRemainingSeconds = remaining) }
+        }
+        mainHandler.removeCallbacks(continuationTickRunnable)
+        mainHandler.postDelayed(continuationTickRunnable, CONTINUATION_TICK_MS)
+    }
+
+    private fun closeContinuationWindow(cancelSession: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { closeContinuationWindow(cancelSession) }
+            return
+        }
+        mainHandler.removeCallbacks(delayedContinuationOpen)
+        mainHandler.removeCallbacks(continuationTickRunnable)
+        val wasOpen = conversationWindow.isOpen
+        conversationWindow.close()
+        if (cancelSession && wasOpen) {
+            controller?.requestCancelSession()
+        }
+        if (snapshot.continuationRemainingSeconds != null) {
+            updateSnapshot { it.copy(continuationRemainingSeconds = null) }
+        }
     }
 
     override fun onMicLevel(percent: Int) {
@@ -630,5 +783,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         private const val CHANNEL_ID = "gigaedge_assistant"
         private const val NOTIFICATION_ID = 1001
         private const val WAKE_LOCK_TAG = "GigaEdge:Assistant"
+        private const val BEEP_TO_CONTINUATION_DELAY_MS = 50L
+        private const val CONTINUATION_TICK_MS = 250L
     }
 }

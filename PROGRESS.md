@@ -764,3 +764,59 @@
 
 - В BEEP/SILENT `tts_stub` формирует `reply_played` через `tail_ms=200`; поэтому все сигналы уложены в ≤200 мс, а mute микрофона — на длительность сигнала + 50 мс. При изменении паттернов это ограничение нужно перепроверять.
 - Ошибка MCP-инструмента определяется по структурированному `tools/call` `isError=true` или transport error; сырой payload в логи/историю не сохраняется.
+## Этап 3 (0.7.0) — Продолжение диалога и ReplyStyle
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `5b4c5ea`
+- **Статус:** код, unit-тесты, сборка и проверка генерации/выбора конфигов на POCO выполнены. Реальный голосовой сценарий продолжения диалога и влияние стиля на ответы требуют ручного голосового теста.
+
+### Изменения
+
+- `dialogue/ReplyStylePrompts.kt`: системные инструкции SHORT / NORMAL / DETAILED; не добавляются в user message.
+- `dialogue/ConversationWindowController.kt`: монотонный deadline окна (clockMs инжектируется, в сервисе `SystemClock.elapsedRealtime()`), remainingSeconds с округлением вверх, одноразовое consumeExpired.
+- `homeassistant/RuntimeConfigOverrides.kt`:
+  - общий params-aware `replaceParamInNode` (не задевает outputs-строки и другие узлы);
+  - `config.gigaedge.mcp.yaml` — `current_room` + ReplyStyle в `persona_system_prompt.params.default` и всех `prompts` (исходный текст персонажа/комнаты сохраняется);
+  - `config.gigaedge.local.yaml` — `request.params.system_prompt` = инструкция ReplyStyle;
+  - `config.gigaedge.continuation.yaml` — `session_timer.params.timer = max(140, windowSeconds*20 + 140)` (5с→240, 10с→340, 20с→540 тиков); при выключенном продолжении файл удаляется;
+  - исходные `config.yaml` / `config.local_dialogue.yaml` не изменяются; запись атомарная через `.tmp`.
+- `NativeEngine.kt` / `NativeRuntimeController.kt` / `native_engine.cpp`:
+  - `offline_assistant` выбирает `config.gigaedge.continuation.yaml`, если он есть, иначе `config.yaml` (лог с именем конфига);
+  - local `function_calling` выбирает `config.gigaedge.local.yaml`, если он есть;
+  - добавлены одноразовые флаги `manual_activation` / `cancel_session`, передаваемые в audio-тик (`nativeRequestManualActivation` / `nativeRequestCancelSession`);
+  - `wake` теперь различает `manual` и `word`, чтобы окно продолжения не закрывалось собственным manual-стартом.
+- `AssistantService.kt`:
+  - при старте генерирует нужные runtime-конфиги (local/MCP room+style и continuation timer); ошибка подготовки даёт понятную ошибку запуска;
+  - после `ReplyOutcome.SUCCESS` и завершения вывода открывает окно продолжения (VOICE — после `onTtsStopped`, BEEP — после сигнала + 50 мс, SILENT — сразу), отправляет `manual_activation`, ведёт countdown в `Snapshot.continuationRemainingSeconds`, по истечении отправляет `cancel_session`;
+  - окно закрывается при новом transcript/wake word/ошибке/остановке; `manual` wake не закрывает окно; clarification (`listen_again`) не перехватывается — follow-up остаётся за graph;
+  - при выключенном continuation окно не открывается, generated continuation config удаляется.
+- `MainActivity.kt` + `activity_main.xml`: строка «Продолжение диалога · осталось N с» видна только при реально открытом окне.
+- `SettingsActivity.kt` + `activity_settings.xml` + строки: секции «Стиль ответов» (Кратко/Обычный/Подробно) и «Продолжение диалога» (CheckBox + окно 5/10/20 с, по умолчанию выключено), уведомления о применении после перезапуска.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **36**, 0 failures/errors:
+  - `ConversationWindowControllerTest` — 5 (deadline, округление, expiry один раз, close, reopen, неположительное окно);
+  - `RuntimeConfigOverridesTest` — 11 (room, MCP/local style, continuation timer, атомарные derived-файлы, удаление continuation override, исходники неизменны);
+  - ранее 20 тестов Этапов 1–2 без регрессий.
+- APK: `app/build/outputs/apk/debug/app-debug.apk`, 51 888 907 байт, SHA-256 `6EE043FB1FF5F6CBFC0001AB27158ED0D4D3973784A4F512C2575EEA89434B1D`.
+- Логи и артефакты: `logs/stage-03/gradle-test-build.log`, `logcat-default.log`, `logcat-continuation-20.log`, `logcat-continuation-off.log`, `logcat-mcp-style.log`, `generated-mcp-config.yaml`, `settings-ui-continuation.xml`, `continuation-spinner.xml`.
+
+### POCO — результаты проверки Этапа 3
+
+- `adb install -r` прошёл, модели сохранены (604 МиБ).
+- **Defaults:** `reply_style=NORMAL`, `continuation=false`; local mode: `runtime configs prepared: room_selected=false, reply_style=NORMAL, continuation=false`; создан `config.gigaedge.local.yaml`, `system_prompt` содержит инструкцию NORMAL; `part function_calling registered (Stage 7 local dialogue, config.gigaedge.local.yaml)`; `part offline_assistant registered (config.yaml)` (continuation override отсутствует).
+- **Включение продолжения через UI:** CheckBox + Spinner 20 секунд → в `assistant_prefs` `conversation_continuation_enabled=true`, `conversation_window_seconds=20`; при старте создан `config.gigaedge.continuation.yaml` с `session_timer timer: 540`, в логе `part offline_assistant registered (config.gigaedge.continuation.yaml)`.
+- **Выключение продолжения:** `continuation=false`; ранее созданный `config.gigaedge.continuation.yaml` удалён, native использовал `config.yaml`, лог `part offline_assistant registered (config.yaml)`.
+- **Test MCP + ReplyStyle:** `virtual_house` на `192.168.1.237:8124`; сгенерирован `config.gigaedge.mcp.yaml` (14 274 байта): `current_room` outputs `speaker_room` сохранён, `params.current_room: ""`, `persona_system_prompt.default` и все 4 `prompts` содержат инструкцию NORMAL; native использовал `config.gigaedge.mcp.yaml`, MCP подключился (`tools/list count=13`, `context-snapshot bytes=5890`).
+- **Не проверено голосом на POCO:** реальный цикл «ответ → окно → следующая команда без Wake Word», истечение окна и возврат к Wake Word, приоритет clarification follow-up, фактическое изменение формулировок ответов SHORT/NORMAL/DETAILED и сохранение tool calls. Нужен ручной голосовой тест.
+- **Очистка:** тестовые `assistant_prefs`/`test_mcp_prefs` удалены, `virtual_house` остановлен, приложение остановлено; установлен финальный APK Этапа 3, модели на месте.
+
+### Ограничения
+
+- Включение продолжения требует перезапуска ассистента: `session_timer` и системный prompt читаются при создании Runtime.
+- Общее окно открывается только после `ReplyOutcome.SUCCESS`; при `CLARIFICATION` работает штатный graph follow-up (`listen_again` + `reply_played`).
+- В BEEP окно открывается после сигнала + 50 мс; в VOICE — после освобождения TTS AudioTrack (`onTtsStopped`).
+- Если окно продолжения истекло, клиент отправляет `cancel_session`; при этом незавершённая фраза, начатая в последний момент окна, может быть отменена.

@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var engineLevelText: TextView
     private lateinit var transcriptText: TextView
     private lateinit var replyText: TextView
+    private lateinit var continuationStatusText: TextView
     private lateinit var ttsText: TextView
 
     private lateinit var testMcpSwitch: CheckBox
@@ -195,6 +196,7 @@ class MainActivity : Activity() {
         engineLevelText = findViewById(R.id.engineLevelText)
         transcriptText = findViewById(R.id.transcriptText)
         replyText = findViewById(R.id.replyText)
+        continuationStatusText = findViewById(R.id.continuationStatusText)
         ttsText = findViewById(R.id.ttsText)
 
         testMcpSwitch = findViewById(R.id.testMcpSwitch)
@@ -315,6 +317,14 @@ class MainActivity : Activity() {
         replyText.text = snapshot.reply?.let {
             getString(R.string.reply_format, it)
         } ?: getString(R.string.reply_empty)
+        val remaining = snapshot.continuationRemainingSeconds
+        if (remaining != null) {
+            continuationStatusText.text = getString(R.string.continuation_status_format, remaining)
+            continuationStatusText.visibility = View.VISIBLE
+        } else {
+            continuationStatusText.text = ""
+            continuationStatusText.visibility = View.GONE
+        }
         ttsText.text = when (snapshot.ttsPhase) {
             AssistantService.TtsPhase.IDLE -> getString(R.string.tts_idle)
             AssistantService.TtsPhase.PLAYING -> getString(R.string.tts_playing, snapshot.ttsRate)

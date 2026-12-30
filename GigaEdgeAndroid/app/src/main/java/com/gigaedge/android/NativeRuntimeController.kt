@@ -43,7 +43,7 @@ class NativeRuntimeController(private val listener: Listener) {
         fun onEngineReady()
         fun onEngineError(message: String)
         fun onEngineStopped()
-        fun onWakeWord()
+        fun onWakeWord(manual: Boolean)
         fun onTranscript(text: String)
         fun onReply(text: String)
         fun onReplyOutcome(outcome: ReplyOutcome)
@@ -443,7 +443,7 @@ class NativeRuntimeController(private val listener: Listener) {
             val text = event.getOrNull(1).orEmpty()
             post {
                 when (kind) {
-                    "wake" -> listener.onWakeWord()
+                    "wake" -> listener.onWakeWord(text == "manual")
                     "query" -> listener.onTranscript(text)
                     "reply" -> listener.onReply(text)
                     "outcome" -> listener.onReplyOutcome(parseOutcome(text))
@@ -457,6 +457,28 @@ class NativeRuntimeController(private val listener: Listener) {
     private fun reportRuntimeError(message: String) {
         running = false
         post { listener.onEngineError(message) }
+    }
+
+    /** Запрашивает одно manual_activation на следующем 50-мс тике (окно продолжения диалога). */
+    fun requestManualActivation() {
+        val current = handle
+        if (current == 0L || state != State.RUNNING) return
+        try {
+            NativeEngine.nativeRequestManualActivation(current)
+        } catch (error: Exception) {
+            Log.w(TAG, "nativeRequestManualActivation failed: ${error.message}")
+        }
+    }
+
+    /** Запрашивает cancel_session на следующем тике (истечение окна продолжения). */
+    fun requestCancelSession() {
+        val current = handle
+        if (current == 0L || state != State.RUNNING) return
+        try {
+            NativeEngine.nativeRequestCancelSession(current)
+        } catch (error: Exception) {
+            Log.w(TAG, "nativeRequestCancelSession failed: ${error.message}")
+        }
     }
 
     /** Глушит микрофон на время дополнительного звукового вывода (например, BEEP-сигнала). */

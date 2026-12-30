@@ -238,6 +238,15 @@
                 android:text="@string/reply_empty"
                 android:textColor="@color/on_surface"
                 android:textSize="18sp" />
+
+            <TextView
+                android:id="@+id/continuationStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/status_running"
+                android:textSize="14sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout
