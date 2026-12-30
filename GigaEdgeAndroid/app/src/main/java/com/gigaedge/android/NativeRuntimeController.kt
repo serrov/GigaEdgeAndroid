@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.gigaedge.android.diagnostics.DiagnosticEvent
+import com.gigaedge.android.diagnostics.NativeDiagnosticParser
 import com.gigaedge.android.dialogue.ReplyOutcome
 import com.gigaedge.android.settings.ReplyOutputMode
 import kotlin.math.max
@@ -49,6 +51,8 @@ class NativeRuntimeController(private val listener: Listener) {
         fun onReplyOutcome(outcome: ReplyOutcome)
         fun onTtsStarted(sampleRate: Int)
         fun onTtsStopped()
+        fun onTtsPlaybackCompleted(durationMs: Double)
+        fun onDiagnosticEvent(event: DiagnosticEvent)
         fun onMicLevel(percent: Int)
     }
 
@@ -374,6 +378,7 @@ class NativeRuntimeController(private val listener: Listener) {
         var track: AudioTrack? = null
         var trackRate = 0
         var lastDataAt = 0L
+        var playbackMs = 0.0
 
         try {
             while (running && handle == engineHandle) {
@@ -387,6 +392,11 @@ class NativeRuntimeController(private val listener: Listener) {
                             suppressMicUntilMs,
                             SystemClock.elapsedRealtime() + TTS_MIC_MUTE_GRACE_MS
                         )
+                        if (playbackMs > 0.0) {
+                            val durationMs = playbackMs
+                            playbackMs = 0.0
+                            post { listener.onTtsPlaybackCompleted(durationMs) }
+                        }
                         post { listener.onTtsStopped() }
                     }
                     continue
@@ -417,6 +427,10 @@ class NativeRuntimeController(private val listener: Listener) {
                     }
                     offset += written
                 }
+                if (rate > 0 && offset > 0) {
+                    // Реальная длительность переданного в AudioTrack PCM этого хода (не задержка).
+                    playbackMs += offset * 1000.0 / rate
+                }
             }
         } catch (error: Exception) {
             if (running) {
@@ -430,6 +444,11 @@ class NativeRuntimeController(private val listener: Listener) {
                     suppressMicUntilMs,
                     SystemClock.elapsedRealtime() + TTS_MIC_MUTE_GRACE_MS
                 )
+                if (playbackMs > 0.0) {
+                    val durationMs = playbackMs
+                    playbackMs = 0.0
+                    post { listener.onTtsPlaybackCompleted(durationMs) }
+                }
                 post { listener.onTtsStopped() }
             }
         }
@@ -461,6 +480,7 @@ class NativeRuntimeController(private val listener: Listener) {
                     "query" -> listener.onTranscript(text)
                     "reply" -> listener.onReply(text)
                     "outcome" -> listener.onReplyOutcome(parseOutcome(text))
+                    "diag" -> NativeDiagnosticParser.parse(text)?.let { listener.onDiagnosticEvent(it) }
                     "error" -> listener.onEngineError(text)
                     else -> Unit
                 }

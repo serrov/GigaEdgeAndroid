@@ -23,6 +23,10 @@ import android.os.SystemClock
 import android.util.Log
 import com.gigaedge.android.audio.BeepPlayer
 import com.gigaedge.android.audio.ReplyOutputController
+import com.gigaedge.android.diagnostics.DiagnosticEvent
+import com.gigaedge.android.diagnostics.DiagnosticMetrics
+import com.gigaedge.android.diagnostics.DiagnosticsRecorder
+import com.gigaedge.android.diagnostics.DiagnosticsSnapshot
 import com.gigaedge.android.dialogue.ConversationWindowController
 import com.gigaedge.android.dialogue.ReplyOutcome
 import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
@@ -90,6 +94,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     }
     private val beepPlayer = BeepPlayer()
     private val replyOutputController = ReplyOutputController(beepPlayer)
+    private val serviceCreatedAtMs = SystemClock.elapsedRealtime()
+    private val diagnosticsRecorder = DiagnosticsRecorder { SystemClock.elapsedRealtime() }
     private val conversationWindow = ConversationWindowController {
         SystemClock.elapsedRealtime()
     }
@@ -120,6 +126,16 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         notificationManager = getSystemService(NotificationManager::class.java)
         audioManager = getSystemService(AudioManager::class.java)
         createNotificationChannel()
+        beepPlayer.onPlaybackFinished = { outcome, durationMs ->
+            mainHandler.post {
+                diagnosticsRecorder.recordLatency(
+                    DiagnosticMetrics.BEEP_PLAYBACK,
+                    durationMs,
+                    "kotlin",
+                    mapOf("outcome" to outcome.name)
+                )
+            }
+        }
         Log.i(TAG, "service created")
     }
 
@@ -200,6 +216,18 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     /** Диагностика spotter (JSON, без аудио); пустая строка, если движок не запущен. */
     fun wakeDiagnostics(): String = controller?.wakeDiagnostics().orEmpty()
+
+    /** Снимок in-memory диагностики задержек/ошибок/событий (только пока живёт сервис). */
+    fun diagnosticsSnapshot(): DiagnosticsSnapshot = diagnosticsRecorder.snapshot()
+
+    fun clearDiagnostics() {
+        diagnosticsRecorder.clear()
+    }
+
+    fun diagnosticsServiceUptimeMs(): Long =
+        (SystemClock.elapsedRealtime() - serviceCreatedAtMs).coerceAtLeast(0L)
+
+    fun activeSettingsSnapshot(): AssistantSettings? = activeSettings
 
     // ---- Запуск / остановка ----
 
@@ -391,6 +419,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     private fun failEngine(message: String) {
         if (stopping.get()) return
+        diagnosticsRecorder.recordError("engine_error", "kotlin")
         closeContinuationWindow(cancelSession = false)
         activeSettings = null
         lastReplyOutcome = null
@@ -674,6 +703,14 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onTtsStarted(sampleRate: Int) {
         updateSnapshot { it.copy(ttsPhase = TtsPhase.PLAYING, ttsRate = sampleRate) }
+    }
+
+    override fun onTtsPlaybackCompleted(durationMs: Double) {
+        diagnosticsRecorder.recordLatency(DiagnosticMetrics.TTS_PLAYBACK, durationMs, "kotlin")
+    }
+
+    override fun onDiagnosticEvent(event: DiagnosticEvent) {
+        diagnosticsRecorder.recordEvent(event)
     }
 
     override fun onTtsStopped() {

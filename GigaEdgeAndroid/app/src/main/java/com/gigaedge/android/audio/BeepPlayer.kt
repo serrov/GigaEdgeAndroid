@@ -3,6 +3,7 @@ package com.gigaedge.android.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.SystemClock
 import android.util.Log
 import com.gigaedge.android.dialogue.ReplyOutcome
 import java.util.concurrent.ExecutorService
@@ -28,22 +29,28 @@ class BeepPlayer : BeepSink {
     @Volatile
     private var activeTrack: AudioTrack? = null
 
+    /** Диагностика: фактическая длительность воспроизведённого сигнала (вызывается из потока beep). */
+    @Volatile
+    var onPlaybackFinished: ((ReplyOutcome, Double) -> Unit)? = null
+
     /** Планирует сигнал; возвращает его длительность в мс (0 — для UNKNOWN/ошибки запуска). */
     override fun play(outcome: ReplyOutcome): Long {
         if (closed) return 0L
         val pattern = BeepPatterns.forOutcome(outcome) ?: return 0L
         val duration = pattern.totalDurationMs.toLong()
         return try {
-            executor.execute { playPattern(pattern) }
+            executor.execute { playPattern(pattern, outcome) }
             duration
         } catch (_: RejectedExecutionException) {
             0L
         }
     }
 
-    private fun playPattern(pattern: BeepPattern) {
+    private fun playPattern(pattern: BeepPattern, outcome: ReplyOutcome) {
         if (closed) return
         var track: AudioTrack? = null
+        var startedNs = 0L
+        var completed = false
         try {
             val minBuffer = AudioTrack.getMinBufferSize(
                 OUTPUT_RATE,
@@ -75,6 +82,7 @@ class BeepPlayer : BeepSink {
                 return
             }
             activeTrack = track
+            startedNs = SystemClock.elapsedRealtimeNanos()
             track.play()
             for ((index, tone) in pattern.tones.withIndex()) {
                 writeBlocking(track, toneSamples(tone))
@@ -82,6 +90,7 @@ class BeepPlayer : BeepSink {
                     writeBlocking(track, ShortArray(samplesForMs(pattern.gapMs)))
                 }
             }
+            completed = !closed
         } catch (error: Exception) {
             Log.w(TAG, "beep playback failed: ${error.javaClass.simpleName}")
         } finally {
@@ -96,6 +105,10 @@ class BeepPlayer : BeepSink {
                 }
             }
             if (activeTrack === track) activeTrack = null
+            if (completed && startedNs > 0L) {
+                val durationMs = (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0
+                onPlaybackFinished?.invoke(outcome, durationMs.coerceAtLeast(0.0))
+            }
         }
     }
 

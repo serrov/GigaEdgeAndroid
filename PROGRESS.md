@@ -870,3 +870,52 @@
 - Детектор работает в BEEP/SILENT (spotter остаётся в графе), но акустически это не проверено.
 - Диагностика показывает последний сырой score класса `wake` (включая `NONE` ниже порога), а не только срабатывания; история не хранится.
 - Калибровочные значения требуют ручной голосовой проверки по методике ТЗ (9.4/9.5).
+## Этап 5 (0.7.0) — Диагностика
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `0e66a96`
+- **Статус:** экран диагностики, typed native/Kotlin события, latency recorder, системные метрики, очистка и безопасный JSON-экспорт реализованы и проверены на POCO (кроме голосовых задержек и полного 30–60-минутного soak-теста). `llm_first_token_ms` и `noise_processing_ms` честно показываются как N/A.
+
+### Изменения
+
+- `diagnostics/DiagnosticModels.kt`: список метрик (`wake_word_event_delivery_ms`, `asr_ms`, `llm_total_ms`, `llm_first_token_ms`, `mcp_connect_ms`, `mcp_call_ms`, `reply_total_ms`, `tts_prepare_ms`, `tts_playback_ms`, `beep_playback_ms`, `noise_processing_ms`), typed `DiagnosticEvent` (latency/error) и `NativeDiagnosticParser` JSON из native event queue (kind=`diag`).
+- `diagnostics/DiagnosticsRecorder.kt`: потокобезопасный in-memory recorder: события за 15 минут (до 2000), агрегаты latency (p50/p95/mean/min/max/count, линейная интерполяция по рангу), счётчики ошибок, минутные агрегаты (до 720 минут), `clear()`.
+- `diagnostics/SystemMetrics.kt`, `SystemMetricsCollector.kt`, `DiagnosticsFormatter.kt`:
+  - PSS (`Debug.MemoryInfo`/`ActivityManager`), Java heap used/max, native heap allocated — раздельно;
+  - CPU процесса по дельте `Process.getElapsedCpuTime()` и `SystemClock.elapsedRealtime()`, формула `100 * ΔCPU_ms / Δwall_ms / cpu_cores`, вывод числа ядер и нормализации;
+  - thermal status через `PowerManager.currentThermalStatus` только как severity-текст (`Нормальная`/`Умеренная`/`Высокая`/`Критическая`/`Недоступно`), без выдуманных градусов;
+  - заряд и ток батареи (`BATTERY_PROPERTY_CURRENT_NOW`, значения `MIN_VALUE`/`0`/вне ±15 А → N/A), изменение заряда за интервал как приблизительная системная оценка;
+  - uptime процесса и сервиса, состояние Runtime/AudioRecord/AudioTrack, входной формат 16 кГц mono PCM16, режим ответа и шумоподавление;
+  - `SystemMetricsStore`: кольцевой буфер 15 минут (до 400 выборок) + минутные агрегаты.
+- `diagnostics/ModelManifestReader.kt`: версии core и частей модели из локального `meta.json`/`config.yaml` (без абсолютных путей).
+- `diagnostics/DiagnosticsExporter.kt`: allowlist JSON-отчёт (schema 1): app, device (без IP/MAC/serial), версии Runtime/модели, feature config без секретов, системные current/summary/minute агрегаты, latency по всем метрикам (p50/p95/mean/min/max/count, count=0 и note для недоступных), errors, последние 50 событий; без токенов/URL/аудио/transcript/MCP args/results.
+- `diagnostics/DiagnosticsActivity.kt`, `DiagnosticsChartView.kt`, `DiagnosticsExportProvider.kt`, `res/layout/activity_diagnostics.xml`: экран с системными метриками, live-графиком CPU/PSS, задержками, событиями/ошибками, кнопками «Обновить сейчас», «Очистить диагностику», «Экспорт JSON» (preview категорий → файл в `cache/diagnostics_exports` → системный Sharesheet через собственный read-only ContentProvider). Sampling 2.5 с на фоновом executor только при открытом экране.
+- `native_engine.cpp`: typed `diag` события в существующей native event queue: `asr_ms` (session STARTED → transcript), `reply_total_ms` (transcript → semantic reply), `wake_word_event_delivery_ms` (raw spotter ACTIVATION → session STARTED, не выдается за инференс), `llm_total_ms` (finished `TurnTrace.ms` из `assistant_result`, дедуп по request_id), `mcp_connect_ms` (initialize+tools/list handshake), `mcp_call_ms` (каждый `tools/call`, tool name/ok/error_code без args/results), `tts_prepare_ms` (semantic reply → первый TTS chunk; только VOICE); `mcp_connect_failed`/`mcp_call_error_<code>`/`runtime_tick_failed` как error codes.
+- `NativeRuntimeController.kt`: событие `diag` → parser → listener; `onTtsPlaybackCompleted` считает реальную длительность PCM, записанного в AudioTrack (`tts_playback_ms`).
+- `BeepPlayer.kt`: `onPlaybackFinished` измеряет фактическую длительность сигнала (`beep_playback_ms`, только BEEP).
+- `AssistantService.kt`: владелец `DiagnosticsRecorder` (живёт вместе с сервисом), запись `engine_error` при ошибке движка/запуска, API `diagnosticsSnapshot()`, `clearDiagnostics()`, uptime сервиса.
+- `MainActivity.kt` + `activity_main.xml`: кнопка «Диагностика…»; `AndroidManifest.xml`: `DiagnosticsActivity`, `DiagnosticsExportProvider`.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **73**, 0 failures/errors (+23 к Этапу 4):
+  - `DiagnosticsRecorderTest` — 7 (p50/p95/mean/min/max/count, ошибки, 15-мин окно событий, минутные агрегаты, невалидные значения, clear);
+  - `NativeDiagnosticParserTest` — 4; `SystemMetricsTest` — 6; `ModelManifestReaderTest` — 3; `DiagnosticsExporterTest` — 3 (включая запрет секретов/аудио/transcript/arguments и count=0 для недоступных метрик);
+  - прежние тесты Этапов 1–4 без регрессий.
+- APK: 52 014 516 байт, SHA-256 `97BD50180AB715A4566D99FBE509BFD6D378A74B2520E71A82EC2762C0039017`.
+- Логи и артефакты: `logs/stage-05/` (`gradle-test-build.log`, UI XML `s5-*.xml`, скриншоты `diag-*.png`, `export-error-state.json`, `export-final-local.json`).
+
+### POCO — результаты проверки Этапа 5
+
+- Установлен финальный APK, модели на месте (604 МиБ); тестовые prefs и override-конфиги после проверки удалены.
+- **Экран диагностики (движок остановлен):** реальные значения PSS ≈72 МБ, Java heap 3.9/256 МБ, native heap 29.9 МБ, CPU 0.5% (8 ядер, после второго замера), thermal `Нормальная`, заряд 100%, ток батареи `N/A (датчик недоступен)`, изменение заряда `0% за 5 с`, uptime процесса/сервиса, `Runtime: остановлен`, AudioRecord/AudioTrack не активны, входной формат, VOICE, шумоподавление выключено, история окна и live-график CPU/PSS (скриншот `diag-scrolled.png`).
+- **Движок запущен (Test MCP virtual_house):** PSS ≈704 МБ, native heap ≈738 МБ, CPU 11.7% (нормировано на 8 ядер), thermal `Нормальная`, `Runtime: слушает`, `AudioRecord: 16 кГц, моно, PCM16 — активен`, сервис uptime растёт; системные метрики обновляются без блокировки движка.
+- **Реальная native-задержка:** `mcp_connect_ms` = 143.1 мс (n=1) для handshake initialize+tools/list; UI показывает `p50/p95/mean/min/max`, в событиях `[native] latency mcp_connect_ms = 143.1 мс mode=test_mcp,ok=true`.
+- **Ошибка движка:** при недоступном Test MCP (сервер ещё не слушал) записан код `engine_error × 1`; UI показывает `Ошибки: engine_error × 1` и событие `[kotlin] error engine_error`; в экспортированном JSON `errors: {"engine_error": 1}`.
+- **Экспорт:** preview со списком включаемых/исключаемых категорий показан; после подтверждения создан `cache/diagnostics_exports/gigaedge-diagnostics-*.json`, открылся системный `MiuiChooserActivity`; JSON содержит schema 1, app 0.6.1 (7, debuggable), устройство Xiaomi 2201117PG/API 33/arm64-v8a, версии core (`offline_assistant.core.oss.1.0.0`, lib 1.34) и всех 6 частей, feature config (threshold 0.518 после округления, `mcp_mode=local_configured`/`test_mcp`), system current/summary, latency со всеми ключами (count=0 + note для `llm_first_token_ms`, `noise_processing_ms`), errors, recent_events. Проверка по запрещённым фрагментам (`http://`, `https://`, `Bearer`, `Authorization`, `transcript`, `pcm`, `wav`, `arguments`, `192.168.1`, `ssid`) — чисто.
+- **Очистка:** диалог подтверждения → статус «Диагностика очищена.», события и latency обнулены, каталог `cache/diagnostics_exports` удалён.
+- **Кнопка «Обновить сейчас»** запускает внеочередной замер; крашей и утечек AudioRecord/сервиса нет.
+- **Не проверено на POCO:** реальные голосовые задержки `wake_word_event_delivery_ms`, `asr_ms`, `llm_total_ms`, `reply_total_ms`, `tts_prepare_ms`, `tts_playback_ms`, `beep_playback_ms` и `mcp_call_ms` (не выполнялся голосовой цикл/LLM/tool call; пути инструментированы и покрыты unit-тестами парсера/агрегации/экспорта). Не выполнен полный soak-тест 30–60 минут с экраном и без экрана; зафиксированы только краткие baseline-наблюдения выше.
+- **Ограничения:** `llm_first_token_ms` — SDK не отдаёт timestamp первого токена; `noise_processing_ms` — Enhance появится на Этапе 8; ток батареи на POCO недоступен; системные метрики снимаются только при открытом экране диагностики, recorder задержек живёт вместе с `AssistantService` и очищается при его остановке.

@@ -26,6 +26,7 @@
 #include "giga_edge/lib/runtime/runtime.h"
 #include "giga_edge/lib/runtime_manager/runtime_manager.h"
 #include "giga_edge/modules/assistant_core/contracts/session.h"
+#include "giga_edge/modules/assistant_core/contracts/types.h"
 #include "giga_edge/modules/mcp/capability.h"
 #include "giga_edge/modules/mcp/connection.h"
 #include "giga_edge/modules/mcp_http/http_connection.h"
@@ -423,6 +424,7 @@ public:
   struct Hooks {
     std::function<void(const std::string& method, const Json::Value& params, const Json::Value& result)> on_success;
     std::function<void(const std::string& method, const mcp::Error& error)> on_error;
+    std::function<void(const std::string& tool, double duration_ms, bool ok, int error_code)> on_tool_call;
   };
 
   LoggingConnection(mcp::ConnectionPtr inner, Hooks hooks)
@@ -442,7 +444,8 @@ public:
     uint32_t timeout_ms,
     const SendGate& gate
   ) override {
-    if (method == "tools/call") {
+    const bool tool_call = method == "tools/call";
+    if (tool_call) {
       const std::string tool = params.get("name", "").asString();
       LOGI(
         "MCP tool call: name=%s args=%s",
@@ -450,7 +453,20 @@ public:
         JsonLine(params.get("arguments", Json::Value(Json::objectValue)), 200).c_str()
       );
     }
+    const auto call_started = tool_call ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     mcp::Result<Json::Value> result = inner_->sendRequestWithGate(method, params, out_request_id, timeout_ms, gate);
+    if (tool_call && hooks_.on_tool_call) {
+      const double duration_ms = std::max(
+        0.0,
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - call_started).count()
+      );
+      hooks_.on_tool_call(
+        CompactText(params.get("name", "").asString(), 64),
+        duration_ms,
+        result.ok(),
+        result.ok() ? 0 : static_cast<int>(result.error.code)
+      );
+    }
     LogResult(method, params, result);
     return result;
   }
@@ -792,6 +808,16 @@ public:
     runtime_->Subscribe<std::string>(
       {}, "user_query_text", [this](const std::string& text, const std::any&) {
         if (!text.empty()) {
+          const int64_t now = SteadyNowMs();
+          if (asr_pending_.exchange(false)) {
+            const int64_t started = session_started_at_ms_.load();
+            if (started > 0 && now >= started) {
+              PushDiagnosticLatency("asr_ms", static_cast<double>(now - started));
+            }
+          }
+          if (!query_pending_.exchange(true)) {
+            query_delivered_at_ms_.store(now);
+          }
           PushEvent("query", text);
         }
       }
@@ -799,11 +825,37 @@ public:
     runtime_->Subscribe<AssistantSessionEvents>(
       {}, "assistant_session", [this](const AssistantSessionEvents& events, const std::any&) {
         for (const auto& event : events) {
+          const int64_t now = SteadyNowMs();
           if (event.kind == AssistantSessionEvent::Kind::STARTED) {
             tool_error_in_turn_.store(false);
+            session_started_at_ms_.store(now);
+            asr_pending_.store(true);
+            query_pending_.store(false);
+            query_delivered_at_ms_.store(0);
+            reply_pushed_at_ms_.store(0);
+            tts_prepare_pending_.store(false);
+            if (!event.manual) {
+              // Runtime не отдаёт timestamp инференса spotter, поэтому это честная доставка
+              // события активации от spotter до session STARTED, а не чистое время детектора.
+              const int64_t activation = spotter_last_activation_at_ms_.load();
+              if (activation > 0 && now >= activation && now - activation <= 5000) {
+                PushDiagnosticLatency("wake_word_event_delivery_ms", static_cast<double>(now - activation));
+              }
+            }
             LOGI("session started: activation=%s", event.manual ? "manual" : "word");
             PushEvent("wake", event.manual ? "manual" : "word");
           } else {
+            asr_pending_.store(false);
+            const int64_t query_at = query_delivered_at_ms_.exchange(0);
+            const bool query_pending = query_pending_.exchange(false);
+            const bool meaningful_reply = !event.text.empty() || event.listen_again;
+            if (query_pending && meaningful_reply && query_at > 0 && now >= query_at) {
+              PushDiagnosticLatency("reply_total_ms", static_cast<double>(now - query_at));
+            }
+            if (meaningful_reply) {
+              reply_pushed_at_ms_.store(now);
+              tts_prepare_pending_.store(true);
+            }
             // Reply text stays in the UI; the log records only its origin and size.
             LOGI(
               "session reply: source=%s reason='%s' text_bytes=%zu listen_again=%d",
@@ -822,11 +874,44 @@ public:
         }
       }
     );
+
+    // Structured LLM timing from the assistant result trace (finished turns only; no user text).
+    if (runtime_->HasOutput({}, "assistant_result")) {
+      try {
+        runtime_->Subscribe<AssistantResult>(
+          {}, "assistant_result", [this](const AssistantResult& result, const std::any&) {
+            if (!result.trace.finished || result.trace.request_id.empty()) {
+              return;
+            }
+            {
+              std::lock_guard<std::mutex> lock(diag_state_mutex_);
+              if (last_llm_trace_request_id_ == result.trace.request_id) {
+                return;
+              }
+              last_llm_trace_request_id_ = result.trace.request_id;
+            }
+            Json::Value meta(Json::objectValue);
+            meta["ok"] = result.status == AssistantStatus::OK;
+            PushDiagnosticLatency("llm_total_ms", std::max(0.0, result.trace.ms), meta);
+          }
+        );
+        LOGI("diagnostics subscribed to assistant_result");
+      } catch (const std::exception& error) {
+        LOGI("diagnostics subscribe assistant_result failed: %s", error.what());
+      }
+    }
     if (has_tts) {
       runtime_->Subscribe<SynthesizedAudio>(
         {}, "tts_audio", [this](const SynthesizedAudio& audio, const std::any&) {
           if (audio.samples.empty()) {
             return;
+          }
+          if (tts_prepare_pending_.exchange(false)) {
+            const int64_t now = SteadyNowMs();
+            const int64_t reply_at = reply_pushed_at_ms_.load();
+            if (reply_at > 0 && now >= reply_at && now - reply_at <= 30000) {
+              PushDiagnosticLatency("tts_prepare_ms", static_cast<double>(now - reply_at));
+            }
           }
           TtsChunk chunk;
           chunk.sample_rate = audio.sample_rate;
@@ -848,10 +933,14 @@ public:
             float best = -1.0F;
             int best_type = static_cast<int>(SpotterEventType::NONE);
             bool found = false;
+            bool activation = false;
             for (const auto& batch : events) {
               for (const auto& event : batch) {
                 if (event.hot_word != "wake" && event.hotword_id != "wake") {
                   continue;
+                }
+                if (event.event_type == SpotterEventType::ACTIVATION) {
+                  activation = true;
                 }
                 if (!found || event.score > best) {
                   best = event.score;
@@ -861,10 +950,14 @@ public:
               }
             }
             if (found) {
+              const int64_t now_ms = SteadyNowMs();
               spotter_last_score_.store(best);
               spotter_last_event_type_.store(best_type);
-              spotter_last_at_ms_.store(SteadyNowMs());
+              spotter_last_at_ms_.store(now_ms);
               spotter_has_value_.store(true);
+              if (activation) {
+                spotter_last_activation_at_ms_.store(now_ms);
+              }
             }
           }
         );
@@ -899,7 +992,21 @@ public:
   //   * HOME_ASSISTANT: `Authorization: Bearer <Long-Lived Access Token>` + CA bundle path for HTTPS.
   // The token is passed only into HttpConnectionOptions::headers and is never logged.
   void ConnectMcp(McpMode mode, const std::string& url, const std::string& token, const std::string& ca_info_path) {
+    const auto connect_started = std::chrono::steady_clock::now();
     const bool is_ha = mode == McpMode::HOME_ASSISTANT;
+    const std::string mode_name = is_ha ? "ha" : "test_mcp";
+    const auto connect_ms = [&connect_started]() {
+      return std::max(
+        0.0,
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - connect_started).count()
+      );
+    };
+    const auto emit_connect_error = [this, &mode_name](bool timeout) {
+      Json::Value meta(Json::objectValue);
+      meta["mode"] = mode_name;
+      meta["timeout"] = timeout;
+      PushDiagnosticError("mcp_connect_failed", meta);
+    };
     const std::string server_id = is_ha ? kHomeAssistantServerId : kTestMcpServerId;
     mcp_capability_ = mcp::CreateMcpCapability(*manager_);
     manager_->RegisterCapability<mcp::IMCPCapability>(mcp_capability_);
@@ -913,6 +1020,7 @@ public:
     }
     mcp_transport_ = web_transport_curl::CreateCurlWebTransport(url, transport_options);
     if (!mcp_transport_) {
+      emit_connect_error(false);
       throw std::runtime_error("web_transport_curl module is not built in this runtime");
     }
 
@@ -922,6 +1030,7 @@ public:
     }
     auto http = mcp_http::CreateHttpConnection(mcp_transport_, std::move(options));
     if (!http) {
+      emit_connect_error(false);
       throw std::runtime_error("mcp_http module is not built in this runtime");
     }
     LoggingConnection::Hooks hooks;
@@ -929,6 +1038,23 @@ public:
       OnMcpSuccess(method, params, result);
     };
     hooks.on_error = [this](const std::string& method, const mcp::Error& error) { OnMcpError(method, error); };
+    hooks.on_tool_call = [this](
+      const std::string& tool, double duration_ms, bool ok, int error_code
+    ) {
+      Json::Value meta(Json::objectValue);
+      meta["tool"] = tool;
+      meta["ok"] = ok;
+      if (!ok) {
+        meta["error_code"] = error_code;
+      }
+      PushDiagnosticLatency("mcp_call_ms", std::max(0.0, duration_ms), meta);
+      if (!ok) {
+        Json::Value error_meta(Json::objectValue);
+        error_meta["tool"] = tool;
+        error_meta["error_code"] = error_code;
+        PushDiagnosticError("mcp_call_error_" + std::to_string(error_code), error_meta);
+      }
+    };
     mcp_connection_ = std::make_shared<LoggingConnection>(std::move(http), std::move(hooks));
     mcp_capability_->OnConnectionAdded(server_id, mcp_connection_);
     mcp_server_added_ = true;
@@ -949,6 +1075,7 @@ public:
         }
       }
       if (!connect_error.empty()) {
+        emit_connect_error(false);
         if (is_ha) {
           throw std::runtime_error(
             "Home Assistant MCP connection failed: " + connect_error + " (endpoint " + SafeEndpoint(url) +
@@ -960,6 +1087,7 @@ public:
         );
       }
       if (std::chrono::steady_clock::now() >= deadline) {
+        emit_connect_error(true);
         if (is_ha) {
           throw std::runtime_error(
             "Home Assistant MCP server did not answer (check URL, internet/Wi-Fi and access token): " +
@@ -976,6 +1104,12 @@ public:
     {
       std::lock_guard<std::mutex> lock(info_mutex_);
       info_.connected = true;
+    }
+    {
+      Json::Value meta(Json::objectValue);
+      meta["mode"] = mode_name;
+      meta["ok"] = true;
+      PushDiagnosticLatency("mcp_connect_ms", connect_ms(), meta);
     }
     LOGI(
       "%s connected: server=%s endpoint=%s%s",
@@ -1181,6 +1315,7 @@ public:
     } catch (const std::exception& error) {
       running_.store(false);
       LOGE("tick failed: %s", error.what());
+      PushDiagnosticError("runtime_tick_failed");
       PushEvent("error", error.what());
     }
   }
@@ -1214,6 +1349,36 @@ public:
   int LastTtsSampleRate() const { return last_tts_sample_rate_.load(); }
 
 private:
+  std::string DiagnosticJson(
+    const char* type, const std::string& name, double value_ms, const Json::Value& meta
+  ) const {
+    Json::Value root(Json::objectValue);
+    root["type"] = type;
+    root["name"] = name;
+    if (std::string(type) == "latency") {
+      root["value"] = std::max(0.0, value_ms);
+      root["unit"] = "ms";
+    }
+    root["ts_ms"] = static_cast<Json::Int64>(SteadyNowMs());
+    if (meta.isObject()) {
+      root["meta"] = meta;
+    }
+    Json::StreamWriterBuilder builder;
+    builder["indentation"] = "";
+    builder["precision"] = 6;
+    return Json::writeString(builder, root);
+  }
+
+  void PushDiagnosticLatency(
+    const std::string& name, double value_ms, const Json::Value& meta = Json::Value(Json::nullValue)
+  ) {
+    PushEvent("diag", DiagnosticJson("latency", name, value_ms, meta));
+  }
+
+  void PushDiagnosticError(const std::string& code, const Json::Value& meta = Json::Value(Json::nullValue)) {
+    PushEvent("diag", DiagnosticJson("error", code, 0.0, meta));
+  }
+
   void PushEvent(const std::string& kind, const std::string& text) {
     std::lock_guard<std::mutex> lock(queue_mutex_);
     if (events_.size() >= kMaxQueuedEvents) {
@@ -1255,6 +1420,17 @@ private:
   std::atomic<float> spotter_last_score_{-1.0F};
   std::atomic<int> spotter_last_event_type_{0};
   std::atomic<int64_t> spotter_last_at_ms_{0};
+  std::atomic<int64_t> spotter_last_activation_at_ms_{0};
+
+  // Typed latency timestamps in the native steady_clock domain (never compared with Kotlin uptime).
+  std::atomic<int64_t> session_started_at_ms_{0};
+  std::atomic<bool> asr_pending_{false};
+  std::atomic<bool> query_pending_{false};
+  std::atomic<int64_t> query_delivered_at_ms_{0};
+  std::atomic<int64_t> reply_pushed_at_ms_{0};
+  std::atomic<bool> tts_prepare_pending_{false};
+  std::mutex diag_state_mutex_;
+  std::string last_llm_trace_request_id_;
 
   std::mutex push_mutex_;
   int32_t chunk_id_ = 0;

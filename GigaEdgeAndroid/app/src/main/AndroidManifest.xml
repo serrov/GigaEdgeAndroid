@@ -45,6 +45,17 @@
             android:exported="false"
             android:label="@string/assistant_settings_title" />
 
+        <activity
+            android:name=".diagnostics.DiagnosticsActivity"
+            android:exported="false"
+            android:label="@string/diagnostics_title" />
+
+        <provider
+            android:name=".diagnostics.DiagnosticsExportProvider"
+            android:authorities="com.gigaedge.android.diagnostics.provider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".AssistantService"
             android:exported="false"
