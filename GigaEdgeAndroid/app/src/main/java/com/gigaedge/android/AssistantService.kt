@@ -24,11 +24,18 @@ import android.util.Log
 import com.gigaedge.android.audio.BeepPlayer
 import com.gigaedge.android.audio.ReplyOutputController
 import com.gigaedge.android.diagnostics.DiagnosticEvent
+import com.gigaedge.android.diagnostics.DiagnosticEventKind
 import com.gigaedge.android.diagnostics.DiagnosticMetrics
 import com.gigaedge.android.diagnostics.DiagnosticsRecorder
 import com.gigaedge.android.diagnostics.DiagnosticsSnapshot
 import com.gigaedge.android.dialogue.ConversationWindowController
 import com.gigaedge.android.dialogue.ReplyOutcome
+import com.gigaedge.android.history.CommandHistoryEntry
+import com.gigaedge.android.history.CommandHistoryRepository
+import com.gigaedge.android.history.CommandHistorySanitizer
+import com.gigaedge.android.history.HistoryExecutionMode
+import com.gigaedge.android.history.HistoryResultType
+import com.gigaedge.android.history.HistoryWakeSource
 import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
 import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
@@ -96,6 +103,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     private val replyOutputController = ReplyOutputController(beepPlayer)
     private val serviceCreatedAtMs = SystemClock.elapsedRealtime()
     private val diagnosticsRecorder = DiagnosticsRecorder { SystemClock.elapsedRealtime() }
+    private val historyRepository by lazy { CommandHistoryRepository.getInstance(applicationContext) }
     private val conversationWindow = ConversationWindowController {
         SystemClock.elapsedRealtime()
     }
@@ -103,6 +111,28 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     private var activeSettings: AssistantSettings? = null
     @Volatile
     private var lastReplyOutcome: ReplyOutcome? = null
+    @Volatile
+    private var activeExecutionMode: HistoryExecutionMode = HistoryExecutionMode.LOCAL
+
+    // Состояние текущего interaction record для opt-in журнала команд (только главный поток).
+    private var historyTurnActive = false
+    private var historyWakeSource: HistoryWakeSource = HistoryWakeSource.WAKE_WORD
+    private var historyRoomName: String? = null
+    private var historyStartedAtNs = 0L
+    private var historyTranscript: String? = null
+    private var historyAssistantText: String? = null
+    private var historyAsrMs: Long? = null
+    private var historyLlmMs: Long? = null
+    private var historyMcpTotalMs = 0.0
+    private var historyHasMcp = false
+    private val historyToolNames = LinkedHashSet<String>()
+    private var historyErrorCode: String? = null
+    private var pendingHistoryEntry: CommandHistoryEntry? = null
+    private var pendingHistoryOutcomeAtNs = 0L
+    private var pendingHistoryMode: ReplyOutputMode? = null
+    private var clarificationFollowUpUntilNs = 0L
+    private var awaitingContinuationWake = false
+    private val historyOutputFallback = Runnable { finalizePendingHistory(null) }
     private val delayedContinuationOpen = Runnable { openContinuationWindowIfEligible() }
     private val continuationTickRunnable = object : Runnable {
         override fun run() {
@@ -134,7 +164,12 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                     "kotlin",
                     mapOf("outcome" to outcome.name)
                 )
+                finalizePendingHistoryOnOutput(ReplyOutputMode.BEEP)
             }
+        }
+        val historySettings = AssistantSettingsRepository.load(this)
+        if (historySettings.commandHistoryEnabled) {
+            historyRepository.enforceRetentionAsync(historySettings.commandHistoryRetentionDays)
         }
         Log.i(TAG, "service created")
     }
@@ -163,6 +198,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     override fun onDestroy() {
         Log.i(TAG, "service destroyed")
         stopping.set(true)
+        finalizePendingHistory(null)
+        resetHistoryTurnState()
         mainHandler.removeCallbacksAndMessages(null)
         listeners.clear()
         synchronized(engineLock) {
@@ -359,6 +396,11 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 )
             )
             return
+        }
+        activeExecutionMode = when {
+            haEnabled -> HistoryExecutionMode.HA_MCP
+            testMcpOn -> HistoryExecutionMode.TEST_MCP
+            else -> HistoryExecutionMode.LOCAL
         }
         activeSettings = settings
         lastReplyOutcome = null
@@ -641,15 +683,23 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             )
         }
         lastReplyOutcome = null
+        val historySettings = AssistantSettingsRepository.load(this)
+        if (historySettings.commandHistoryEnabled) {
+            historyRepository.enforceRetentionAsync(historySettings.commandHistoryRetentionDays)
+        }
         updateNotification(getString(R.string.notif_text_listening))
     }
 
     override fun onEngineError(message: String) {
+        finalizePendingHistory(null)
+        resetHistoryTurnState()
         failEngine(message)
     }
 
     override fun onEngineStopped() {
         if (stopping.get() || pausedForFocus || snapshot.phase == Phase.ERROR) return
+        finalizePendingHistory(null)
+        resetHistoryTurnState()
         closeContinuationWindow(cancelSession = false)
         activeSettings = null
         lastReplyOutcome = null
@@ -668,16 +718,36 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         if (!manual) {
             closeContinuationWindow(cancelSession = false)
         }
+        val source = resolveHistoryWakeSource(manual)
+        beginHistoryTurn(source, SystemClock.elapsedRealtimeNanos())
         updateSnapshot { it.copy(wakeDetected = true) }
     }
 
     override fun onTranscript(text: String) {
+        val hadContinuationWake = awaitingContinuationWake
         closeContinuationWindow(cancelSession = false)
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        if (!historyTurnActive) {
+            val source = when {
+                hadContinuationWake -> {
+                    awaitingContinuationWake = false
+                    HistoryWakeSource.FOLLOW_UP
+                }
+                clarificationFollowUpUntilNs > 0L && nowNs <= clarificationFollowUpUntilNs -> {
+                    clarificationFollowUpUntilNs = 0L
+                    HistoryWakeSource.FOLLOW_UP
+                }
+                else -> HistoryWakeSource.MANUAL
+            }
+            beginHistoryTurn(source, nowNs)
+        }
+        if (text.isNotBlank()) historyTranscript = text
         updateSnapshot { it.copy(transcript = text) }
     }
 
     override fun onReply(text: String) {
         closeContinuationWindow(cancelSession = false)
+        if (historyTurnActive) historyAssistantText = text
         updateSnapshot { it.copy(reply = text) }
     }
 
@@ -689,6 +759,11 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         val settings = activeSettings
         val beepDuration = replyOutputController.onReplyOutcome(outcome) { durationMs ->
             activeController?.suppressInputFor(durationMs)
+        }
+        handleHistoryReplyOutcome(outcome, settings, beepDuration)
+        if (outcome == ReplyOutcome.CLARIFICATION) {
+            clarificationFollowUpUntilNs =
+                SystemClock.elapsedRealtimeNanos() + CLARIFICATION_FOLLOW_UP_WINDOW_NS
         }
         if (outcome == ReplyOutcome.SUCCESS && settings?.conversationContinuationEnabled == true) {
             when (settings.replyOutputMode) {
@@ -707,14 +782,17 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onTtsPlaybackCompleted(durationMs: Double) {
         diagnosticsRecorder.recordLatency(DiagnosticMetrics.TTS_PLAYBACK, durationMs, "kotlin")
+        finalizePendingHistoryOnOutput(ReplyOutputMode.VOICE)
     }
 
     override fun onDiagnosticEvent(event: DiagnosticEvent) {
         diagnosticsRecorder.recordEvent(event)
+        captureHistoryDiagnosticEvent(event)
     }
 
     override fun onTtsStopped() {
         updateSnapshot { it.copy(ttsPhase = TtsPhase.DONE) }
+        finalizePendingHistoryOnOutput(ReplyOutputMode.VOICE)
         val settings = activeSettings
         if (!stopping.get() &&
             snapshot.phase == Phase.RUNNING &&
@@ -751,6 +829,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         val activeController = controller ?: return
         if (conversationWindow.isOpen) return
         if (!conversationWindow.open(settings.conversationWindowSeconds)) return
+        awaitingContinuationWake = true
         activeController.requestManualActivation()
         Log.i(TAG, "conversation window opened: seconds=${settings.conversationWindowSeconds}")
         updateSnapshot { it.copy(continuationRemainingSeconds = conversationWindow.remainingSeconds()) }
@@ -770,6 +849,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             return
         }
         if (conversationWindow.consumeExpired()) {
+            awaitingContinuationWake = false
             controller?.requestCancelSession()
             Log.i(TAG, "conversation window expired: cancel_session requested")
             updateSnapshot { it.copy(continuationRemainingSeconds = null) }
@@ -792,12 +872,221 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         mainHandler.removeCallbacks(continuationTickRunnable)
         val wasOpen = conversationWindow.isOpen
         conversationWindow.close()
+        awaitingContinuationWake = false
         if (cancelSession && wasOpen) {
             controller?.requestCancelSession()
         }
         if (snapshot.continuationRemainingSeconds != null) {
             updateSnapshot { it.copy(continuationRemainingSeconds = null) }
         }
+    }
+
+    private fun resolveHistoryWakeSource(manual: Boolean): HistoryWakeSource {
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val fromContinuation = manual && awaitingContinuationWake
+        if (fromContinuation) awaitingContinuationWake = false
+        val clarificationActive = clarificationFollowUpUntilNs > 0L && nowNs <= clarificationFollowUpUntilNs
+        if (clarificationActive) clarificationFollowUpUntilNs = 0L
+        return when {
+            fromContinuation -> HistoryWakeSource.FOLLOW_UP
+            clarificationActive && !manual -> HistoryWakeSource.FOLLOW_UP
+            manual -> HistoryWakeSource.MANUAL
+            else -> HistoryWakeSource.WAKE_WORD
+        }
+    }
+
+    private fun beginHistoryTurn(source: HistoryWakeSource, startNs: Long) {
+        finalizePendingHistory(null)
+        historyTurnActive = true
+        historyWakeSource = source
+        historyRoomName = activeSettings?.roomName
+        historyStartedAtNs = startNs
+        historyTranscript = null
+        historyAssistantText = null
+        historyAsrMs = null
+        historyLlmMs = null
+        historyMcpTotalMs = 0.0
+        historyHasMcp = false
+        historyToolNames.clear()
+        historyErrorCode = null
+    }
+
+    private fun resetHistoryTurnState() {
+        mainHandler.removeCallbacks(historyOutputFallback)
+        pendingHistoryEntry = null
+        pendingHistoryMode = null
+        pendingHistoryOutcomeAtNs = 0L
+        historyTurnActive = false
+        historyTranscript = null
+        historyAssistantText = null
+        historyAsrMs = null
+        historyLlmMs = null
+        historyMcpTotalMs = 0.0
+        historyHasMcp = false
+        historyToolNames.clear()
+        historyErrorCode = null
+        awaitingContinuationWake = false
+        clarificationFollowUpUntilNs = 0L
+    }
+
+    private fun captureHistoryDiagnosticEvent(event: DiagnosticEvent) {
+        if (historyTurnActive) {
+            when (event.kind) {
+                DiagnosticEventKind.LATENCY -> when (event.name) {
+                    DiagnosticMetrics.ASR -> event.valueMs?.let {
+                        historyAsrMs = Math.round(it).coerceAtLeast(0L)
+                    }
+                    DiagnosticMetrics.LLM_TOTAL -> event.valueMs?.let {
+                        historyLlmMs = Math.round(it).coerceAtLeast(0L)
+                    }
+                    DiagnosticMetrics.MCP_CALL -> {
+                        event.valueMs?.let {
+                            historyMcpTotalMs += it
+                            historyHasMcp = true
+                        }
+                        addHistoryTool(event.meta["tool"])
+                    }
+                }
+                DiagnosticEventKind.ERROR -> {
+                    addHistoryTool(event.meta["tool"])
+                    val code = CommandHistorySanitizer.normalizeErrorCode(event.name)
+                    if (code != null && historyErrorCode == null) historyErrorCode = code
+                }
+            }
+            return
+        }
+        // События того же тика могут прийти после semantic outcome (например, llm_total_ms):
+        // докидываем их в ещё не записанную pending-запись.
+        val pending = pendingHistoryEntry ?: return
+        var updated = pending
+        when (event.kind) {
+            DiagnosticEventKind.LATENCY -> when (event.name) {
+                DiagnosticMetrics.ASR -> event.valueMs?.let {
+                    updated = updated.copy(asrLatencyMs = Math.round(it).coerceAtLeast(0L))
+                }
+                DiagnosticMetrics.LLM_TOTAL -> event.valueMs?.let {
+                    updated = updated.copy(llmLatencyMs = Math.round(it).coerceAtLeast(0L))
+                }
+                DiagnosticMetrics.MCP_CALL -> {
+                    event.valueMs?.let {
+                        val total = (updated.mcpLatencyMs ?: 0L) + Math.round(it).coerceAtLeast(0L)
+                        updated = updated.copy(mcpLatencyMs = total)
+                    }
+                    val tool = event.meta["tool"]
+                    if (!tool.isNullOrBlank()) {
+                        val tools = updated.toolNames.toMutableList()
+                        val clean = CommandHistorySanitizer.sanitizeToolNames(listOf(tool)).firstOrNull()
+                        if (clean != null && tools.size < CommandHistorySanitizer.MAX_TOOL_NAMES && clean !in tools) {
+                            tools.add(clean)
+                            updated = updated.copy(toolNames = tools)
+                        }
+                    }
+                }
+            }
+            DiagnosticEventKind.ERROR -> {
+                val tool = event.meta["tool"]
+                if (!tool.isNullOrBlank()) {
+                    val tools = updated.toolNames.toMutableList()
+                    val clean = CommandHistorySanitizer.sanitizeToolNames(listOf(tool)).firstOrNull()
+                    if (clean != null && tools.size < CommandHistorySanitizer.MAX_TOOL_NAMES && clean !in tools) {
+                        tools.add(clean)
+                        updated = updated.copy(toolNames = tools)
+                    }
+                }
+                val code = CommandHistorySanitizer.normalizeErrorCode(event.name)
+                if (code != null && updated.errorCode == null) {
+                    updated = updated.copy(errorCode = code)
+                }
+            }
+        }
+        pendingHistoryEntry = updated
+    }
+
+    private fun addHistoryTool(raw: String?) {
+        if (raw.isNullOrBlank() || historyToolNames.size >= CommandHistorySanitizer.MAX_TOOL_NAMES) return
+        val clean = CommandHistorySanitizer.sanitizeToolNames(listOf(raw)).firstOrNull() ?: return
+        historyToolNames.add(clean)
+    }
+
+    private fun handleHistoryReplyOutcome(
+        outcome: ReplyOutcome,
+        settings: AssistantSettings?,
+        beepDuration: Long,
+    ) {
+        val turnActive = historyTurnActive
+        val transcript = historyTranscript
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        historyTurnActive = false
+        if (!turnActive || transcript.isNullOrBlank()) return
+        val resultType = when (outcome) {
+            ReplyOutcome.SUCCESS -> HistoryResultType.SUCCESS
+            ReplyOutcome.ERROR -> HistoryResultType.ERROR
+            ReplyOutcome.CLARIFICATION -> HistoryResultType.CLARIFICATION
+            ReplyOutcome.UNKNOWN -> HistoryResultType.UNKNOWN
+        }
+        val totalMs = if (historyStartedAtNs > 0L && nowNs >= historyStartedAtNs) {
+            (nowNs - historyStartedAtNs) / 1_000_000L
+        } else {
+            null
+        }
+        val mcpMs = if (historyHasMcp) Math.round(historyMcpTotalMs).coerceAtLeast(0L) else null
+        val errorCode = historyErrorCode ?: if (outcome == ReplyOutcome.ERROR) "reply_error" else null
+        val entry = CommandHistoryEntry(
+            timestampUtcMs = System.currentTimeMillis(),
+            userText = transcript,
+            assistantText = historyAssistantText.orEmpty(),
+            resultType = resultType,
+            executionMode = activeExecutionMode,
+            roomName = historyRoomName,
+            wakeSource = historyWakeSource,
+            totalLatencyMs = totalMs,
+            asrLatencyMs = historyAsrMs,
+            llmLatencyMs = historyLlmMs,
+            mcpLatencyMs = mcpMs,
+            outputLatencyMs = null,
+            toolNames = historyToolNames.toList(),
+            errorCode = errorCode,
+        )
+        val outputMode = settings?.replyOutputMode ?: ReplyOutputMode.VOICE
+        pendingHistoryEntry = entry
+        pendingHistoryOutcomeAtNs = nowNs
+        pendingHistoryMode = outputMode
+        val waitForOutput = when (outputMode) {
+            ReplyOutputMode.SILENT -> false
+            ReplyOutputMode.BEEP -> beepDuration > 0L
+            ReplyOutputMode.VOICE -> true
+        }
+        mainHandler.removeCallbacks(historyOutputFallback)
+        if (waitForOutput) {
+            mainHandler.postDelayed(historyOutputFallback, HISTORY_OUTPUT_FALLBACK_MS)
+        } else {
+            // Короткая задержка нужна, чтобы поймать diagnostic-события того же тика
+            // (llm_total_ms и т.п.), которые могут прийти после outcome.
+            mainHandler.postDelayed(historyOutputFallback, HISTORY_SETTLE_DELAY_MS)
+        }
+    }
+
+    private fun finalizePendingHistoryOnOutput(outputMode: ReplyOutputMode) {
+        if (pendingHistoryEntry == null || pendingHistoryMode != outputMode) return
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val elapsedMs = if (pendingHistoryOutcomeAtNs > 0L && nowNs >= pendingHistoryOutcomeAtNs) {
+            (nowNs - pendingHistoryOutcomeAtNs) / 1_000_000L
+        } else {
+            null
+        }
+        finalizePendingHistory(elapsedMs)
+    }
+
+    private fun finalizePendingHistory(outputLatencyMs: Long?) {
+        val pending = pendingHistoryEntry ?: return
+        pendingHistoryEntry = null
+        pendingHistoryMode = null
+        pendingHistoryOutcomeAtNs = 0L
+        mainHandler.removeCallbacks(historyOutputFallback)
+        val entry = if (outputLatencyMs != null) pending.copy(outputLatencyMs = outputLatencyMs) else pending
+        val settings = AssistantSettingsRepository.load(this)
+        if (!settings.commandHistoryEnabled) return
+        historyRepository.recordAsync(entry, settings.commandHistoryRetentionDays)
     }
 
     override fun onMicLevel(percent: Int) {
@@ -831,5 +1120,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         private const val WAKE_LOCK_TAG = "GigaEdge:Assistant"
         private const val BEEP_TO_CONTINUATION_DELAY_MS = 50L
         private const val CONTINUATION_TICK_MS = 250L
+        private const val HISTORY_OUTPUT_FALLBACK_MS = 20_000L
+        private const val HISTORY_SETTLE_DELAY_MS = 250L
+        private const val CLARIFICATION_FOLLOW_UP_WINDOW_NS = 60_000_000_000L
     }
 }

@@ -56,6 +56,17 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
+        <activity
+            android:name=".history.CommandHistoryActivity"
+            android:exported="false"
+            android:label="@string/history_title" />
+
+        <provider
+            android:name=".history.CommandHistoryExportProvider"
+            android:authorities="com.gigaedge.android.history.provider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".AssistantService"
             android:exported="false"

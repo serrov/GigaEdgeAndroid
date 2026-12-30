@@ -1,6 +1,7 @@
 package com.gigaedge.android.settings
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -21,6 +22,8 @@ import android.widget.Spinner
 import android.widget.TextView
 import com.gigaedge.android.AssistantService
 import com.gigaedge.android.R
+import com.gigaedge.android.history.CommandHistoryActivity
+import com.gigaedge.android.history.CommandHistoryRepository
 import com.gigaedge.android.homeassistant.RoomArea
 import com.gigaedge.android.homeassistant.RoomCatalog
 import com.gigaedge.android.wake.WakeDiagnostics
@@ -63,6 +66,10 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var wakeSensitivityActionStatusText: TextView
     private lateinit var wakeDiagnosticsSwitch: CheckBox
     private lateinit var wakeDiagnosticsText: TextView
+    private lateinit var historySwitch: CheckBox
+    private lateinit var historyRetentionSpinner: Spinner
+    private lateinit var historyOpenButton: Button
+    private lateinit var historyActionStatusText: TextView
     private lateinit var backButton: Button
 
     private var assistantService: AssistantService? = null
@@ -72,6 +79,8 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private var loadingReplyStyle = false
     private var loadingContinuation = false
     private var loadingWakeSensitivity = false
+    private var loadingHistory = false
+    private val historyRepository by lazy { CommandHistoryRepository.getInstance(applicationContext) }
 
     private val diagnosticsHandler = Handler(Looper.getMainLooper())
     private val diagnosticsTick = object : Runnable {
@@ -139,6 +148,10 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         wakeSensitivityActionStatusText = findViewById(R.id.wakeSensitivityActionStatusText)
         wakeDiagnosticsSwitch = findViewById(R.id.wakeDiagnosticsSwitch)
         wakeDiagnosticsText = findViewById(R.id.wakeDiagnosticsText)
+        historySwitch = findViewById(R.id.historySwitch)
+        historyRetentionSpinner = findViewById(R.id.historyRetentionSpinner)
+        historyOpenButton = findViewById(R.id.historyOpenButton)
+        historyActionStatusText = findViewById(R.id.historyActionStatusText)
         backButton = findViewById(R.id.settingsBackButton)
 
         savedSettings = AssistantSettingsRepository.load(this)
@@ -147,6 +160,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         renderReplyStyle()
         renderContinuation()
         renderWakeSensitivity()
+        renderHistory()
         wakeDiagnosticsSwitch.isChecked = savedInstanceState?.getBoolean(KEY_WAKE_DIAGNOSTICS, false) == true
         updateWakeDiagnostics()
         replyModeGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -178,6 +192,21 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         wakeDiagnosticsSwitch.setOnCheckedChangeListener { _, checked ->
             if (checked) startWakeDiagnostics() else stopWakeDiagnostics()
             updateWakeDiagnostics()
+        }
+        historySwitch.setOnCheckedChangeListener { _, checked ->
+            if (!loadingHistory) onHistorySwitchChanged(checked)
+        }
+        historyRetentionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (loadingHistory) return
+                val days = RETENTION_DAYS.getOrElse(position) { 7 }
+                if (days != savedSettings.commandHistoryRetentionDays) saveHistoryRetention(days)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        historyOpenButton.setOnClickListener {
+            startActivity(Intent(this, CommandHistoryActivity::class.java))
         }
 
         roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
@@ -558,6 +587,97 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
 
     private fun formatThreshold(value: Float): String = String.format(Locale.US, "%.3f", value)
 
+    private fun renderHistory() {
+        loadingHistory = true
+        historySwitch.isChecked = savedSettings.commandHistoryEnabled
+        val labels = RETENTION_DAYS.map { retentionLabel(it) }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        historyRetentionSpinner.adapter = adapter
+        val index = RETENTION_DAYS.indexOf(savedSettings.commandHistoryRetentionDays)
+            .takeIf { it >= 0 } ?: RETENTION_DAYS.indexOf(7)
+        historyRetentionSpinner.setSelection(index, false)
+        loadingHistory = false
+    }
+
+    private fun retentionLabel(days: Int): String = getString(
+        when (days) {
+            1 -> R.string.settings_history_retention_1
+            30 -> R.string.settings_history_retention_30
+            else -> R.string.settings_history_retention_7
+        }
+    )
+
+    private fun selectedHistoryRetentionDays(): Int {
+        val position = historyRetentionSpinner.selectedItemPosition
+        return RETENTION_DAYS.getOrElse(position) { 7 }
+    }
+
+    private fun onHistorySwitchChanged(checked: Boolean) {
+        if (checked && !savedSettings.commandHistoryEnabled) {
+            val days = selectedHistoryRetentionDays()
+            AlertDialog.Builder(this)
+                .setTitle(R.string.settings_history_enable_title)
+                .setMessage(getString(R.string.settings_history_enable_message, days))
+                .setPositiveButton(R.string.settings_history_enable_confirm) { _, _ -> saveHistoryEnabled(true) }
+                .setNegativeButton(R.string.settings_history_cancel) { _, _ -> renderHistory() }
+                .setOnCancelListener { renderHistory() }
+                .show()
+            return
+        }
+        if (!checked && savedSettings.commandHistoryEnabled) {
+            saveHistoryEnabled(false)
+        } else {
+            renderHistory()
+        }
+    }
+
+    private fun saveHistoryEnabled(enabled: Boolean) {
+        val updated = savedSettings.copy(commandHistoryEnabled = enabled)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            renderHistory()
+            historyActionStatusText.text = getString(
+                if (enabled) R.string.settings_history_saved_on else R.string.settings_history_saved_off
+            )
+            if (enabled) {
+                historyRepository.enforceRetentionAsync(updated.commandHistoryRetentionDays)
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "history setting save failed: ${error.javaClass.simpleName}")
+            renderHistory()
+            historyActionStatusText.text = getString(
+                R.string.settings_history_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun saveHistoryRetention(days: Int) {
+        val normalized = if (days in RETENTION_DAYS) days else 7
+        val updated = savedSettings.copy(commandHistoryRetentionDays = normalized)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            renderHistory()
+            historyActionStatusText.text = getString(
+                R.string.settings_history_retention_saved,
+                retentionLabel(normalized)
+            )
+            if (updated.commandHistoryEnabled) {
+                historyRepository.enforceRetentionAsync(normalized)
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "history retention save failed: ${error.javaClass.simpleName}")
+            renderHistory()
+            historyActionStatusText.text = getString(
+                R.string.settings_history_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
     private fun isEngineActive(): Boolean {
         val phase = assistantService?.currentSnapshot()?.phase
         return phase == AssistantService.Phase.LOADING ||
@@ -573,5 +693,6 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         private const val KEY_WAKE_DIAGNOSTICS = "wake_diagnostics_visible"
         private const val WAKE_DIAGNOSTICS_INTERVAL_MS = 500L
         private val WINDOW_SECONDS = listOf(5, 10, 20)
+        private val RETENTION_DAYS = listOf(1, 7, 30)
     }
 }

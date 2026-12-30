@@ -919,3 +919,57 @@
 - **Кнопка «Обновить сейчас»** запускает внеочередной замер; крашей и утечек AudioRecord/сервиса нет.
 - **Не проверено на POCO:** реальные голосовые задержки `wake_word_event_delivery_ms`, `asr_ms`, `llm_total_ms`, `reply_total_ms`, `tts_prepare_ms`, `tts_playback_ms`, `beep_playback_ms` и `mcp_call_ms` (не выполнялся голосовой цикл/LLM/tool call; пути инструментированы и покрыты unit-тестами парсера/агрегации/экспорта). Не выполнен полный soak-тест 30–60 минут с экраном и без экрана; зафиксированы только краткие baseline-наблюдения выше.
 - **Ограничения:** `llm_first_token_ms` — SDK не отдаёт timestamp первого токена; `noise_processing_ms` — Enhance появится на Этапе 8; ток батареи на POCO недоступен; системные метрики снимаются только при открытом экране диагностики, recorder задержек живёт вместе с `AssistantService` и очищается при его остановке.
+## Этап 6 (0.7.0) — Журнал команд
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `fde2d65`
+- **Статус:** SQLite-журнал (opt-in, по умолчанию выключен), retention 1/7/30 дней, лимит 5000 записей, экран списка/деталей/фильтров/удаления, экспорт JSON/CSV через Sharesheet и privacy audit выполнены. На POCO проверены схема БД, retention/overflow, список/детали/фильтры/удаление/очистка/экспорт на подготовленной БД; живая запись из голосового interaction требует ручного голосового теста.
+
+### Изменения
+
+- `history/CommandHistoryEntry.kt`: доменная модель (id, timestamp_utc, user_text, assistant_text, result_type SUCCESS/ERROR/CLARIFICATION/UNKNOWN, execution_mode LOCAL/TEST_MCP/HA_MCP, room_name, wake_source WAKE_WORD/MANUAL/FOLLOW_UP, total/asr/llm/mcp/output latency nullable, tool_names, error_code) и `CommandHistorySanitizer`: лимиты user_text 512 / assistant_text 1024 / room 200 / error_code 64, до 10 имён tools по 64 символа, строгая валидация error_code (только `[A-Za-z0-9_.:-]`), нормализация переводов строк/NUL, `retentionCutoffMs` 1/7/30 дней.
+- `history/CommandHistoryDatabase.kt`: `SQLiteOpenHelper` (`command_history.db`, version 1) с таблицей `command_history` и индексами по `timestamp_utc` и `result_type`.
+- `history/CommandHistoryRepository.kt`: единственный фоновый executor для всех операций с БД; `recordAsync` (insert + retention + лимит 5000 в одной транзакции), `enforceRetentionAsync`, `queryAsync` с параметризованными фильтрами result_type/execution_mode, `deleteByIdAsync`, `deleteAllAsync`; ошибки SQLite только логируются классом исключения и не прерывают voice pipeline.
+- `history/CommandHistoryExporter.kt`: JSON (schema 1, exported_at_utc, entries с allowlist полей) и CSV (RFC4180 quoting, заголовок из 15 колонок).
+- `history/CommandHistoryExportProvider.kt`: read-only ContentProvider (`com.gigaedge.android.history.provider`) для передачи экспорта из `cache/history_exports` через Sharesheet без AndroidX.
+- `history/CommandHistoryActivity.kt` + `activity_command_history.xml` + `item_command_history.xml`: список (время, запрос, статус, режим, комната, общая задержка), фильтры все/успех/ошибка/уточнение и Local/Test MCP/HA MCP, экран деталей (все задержки, tools, error_code, тексты), удаление одной записи и всего журнала с подтверждением, экспорт JSON/CSV через preview-предупреждение и Sharesheet, статус «включён/выключен», пустое состояние.
+- `AssistantService.kt`: opt-in запись завершённых interaction records (только при `commandHistoryEnabled`): отслеживание turn (wake source, transcript, assistant text, native `asr_ms`/`llm_total_ms`/`mcp_call_ms`/error codes, tool names, active execution mode, room), расчёт `total_latency_ms` (Kotlin `elapsedRealtimeNanos()` от старта сессии до semantic outcome) и `output_latency_ms` (от outcome до завершения VOICE TTS / BEEP сигнала; SILENT — null), fallback 20 с, дозахват diagnostic-событий того же тика после outcome (settle 250 мс для SILENT), классификация clarification/continuation follow-up как FOLLOW_UP; при выключенном журнале записи не создаются; ошибки записи не влияют на аудио/Runtime.
+- `MainActivity.kt` + `activity_main.xml`: кнопка «Журнал команд…» и очистка по retention при запуске приложения, если журнал включён.
+- `SettingsActivity.kt` + `activity_settings.xml` + строки: карточка «Журнал команд» (CheckBox, Spinner 1/7/30 дней, пояснение при первом включении, статус, кнопка «Открыть журнал…»); при выключенном журнале сохранённые записи не удаляются автоматически.
+- `AndroidManifest.xml`: `CommandHistoryActivity`, `CommandHistoryExportProvider`.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **81**, 0 failures/errors (+8 к Этапу 5):
+  - `CommandHistorySanitizerTest` — 5 (лимиты/ellipsis, строгая нормализация error_code, дедупликация/лимит tools, clamp задержек, retention cutoff);
+  - `CommandHistoryExporterTest` — 3 (JSON allowlist/null, CSV quoting comma/quote/newline, пустой экспорт);
+  - прежние тесты Этапов 1–5 без регрессий.
+- APK: 52 278 902 байт, SHA-256 `8E72640D24C6BAD49578204F299118DA26E2ED5003A9E4528B5A15103AC9EA30`.
+- Логи и артефакты: `logs/stage-06/` (`gradle-test-build.log`, `app-empty.db`, `seed_history.py`, `seed-main.db`, `seed-overflow.db`, `db-disabled-after-start.db`, `db-enabled-after-retention.db`, `db-overflow-after-start.db`, `history-export.json`, `history-export.csv`, UI XML `s6-*.xml`, скриншоты `history-*.png`).
+
+### POCO — результаты проверки Этапа 6
+
+- **Default OFF:** после установки `assistant_prefs` пуст, `databases/` отсутствует; в настройках `historySwitch=false`, при включении показывается пояснение о сохраняемых/несохраняемых данных и сроке хранения.
+- **Включение через UI:** после подтверждения `command_history_enabled=true`, `command_history_retention_days=7`, статус «Журнал команд включён…»; создан `databases/command_history.db`; экран журнала открывается, показывает «Записей нет» и «Журнал включён · хранение 7 дн. · показано записей: 0».
+- **Смена retention и выключение через UI:** выбран «30 дней» → `command_history_retention_days=30`, статус «Срок хранения журнала сохранён: 30 дней.»; выключение → `command_history_enabled=false`, статус «Журнал команд выключен…», файл БД сохраняется.
+- **Схема БД:** `PRAGMA user_version=1`; таблица `command_history` из 15 колонок (`id, timestamp_utc, user_text, assistant_text, result_type, execution_mode, room_name, wake_source, total_latency_ms, asr_latency_ms, llm_latency_ms, mcp_latency_ms, output_latency_ms, tool_names, error_code`), индексы `idx_command_history_timestamp` и `idx_command_history_result_type`; колонок для токенов/URL/аудио/raw MCP payload нет.
+- **Retention при выключенном журнале:** в подготовленную БД (4 записи, одна старше 3 дней) при `command_history_enabled=false` запуск приложения оставил все 4 записи (устаревшая не удалена молча).
+- **Retention при включённом журнале (1 день):** после запуска приложения осталось 3 записи, запись старше 1 дня удалена.
+- **Лимит записей:** подготовлено 5005 записей (retention 30 дней) → после запуска осталось 5000, удалены 5 самых старых.
+- **Список/детали:** при 3 записях экран показал статус «Журнал включён · хранение 1 дн. · показано записей: 3» и строки: «Включи свет на кухне» (Успех · Local · Кухня · 2500 мс), «Выключи свет в спальне» (Ошибка · Test MCP · Спальня · 4200 мс), «Включи свет» (Уточнение · HA MCP · Комната не задана · 1500 мс). В деталях первой записи: UTC-время, `Успех`, `Local`, `Кухня`, `Wake Word`, задержки `Общая 2500 / ASR 300 / LLM 1800 / MCP N/A / Вывод 650 мс`, `Инструменты: —`, `Код ошибки: N/A`, команда и ответ. Удаление записи из деталей → 2 записи.
+- **Фильтры:** «Ошибка» → 1 запись; «Уточнение» → 1; «Test MCP» → 1; «HA MCP» → 1; «Все режимы/Все статусы» → 2.
+- **Экспорт:** preview-предупреждение (полные тексты команд/ответов, передача через Sharesheet) → для JSON и CSV созданы файлы в `cache/history_exports/` и открылся системный `MiuiChooserActivity`. Проверено содержимое: JSON schema 1, 2 записи, allowlist поля, `room_name: null`, `mcp_latency_ms: null`, `tool_names` массив, `error_code: "mcp_call_error_-2"`; CSV с заголовком из 15 колонок, пустые nullable-поля, русский текст в UTF-8.
+- **Очистка всего журнала:** подтверждение → статус «Журнал включён · хранение 1 дн. · показано записей: 0», «Записей нет»; в БД после `force-stop` 0 строк.
+- **Privacy audit:** схема и экспорт содержат только разрешённые поля; в `history/*.kt` нет обращений к токенам/URL/заголовкам/raw MCP payload; `allowBackup=false` (локальная БД удаляется при clear data/удалении приложения); логи содержат только класс ошибки, не текст записи.
+- **Не проверено живым голосом на POCO:** фактическая запись interaction record через `AssistantService.recordAsync` из реального голосового цикла (user/assistant text, result/mode/room/wake_source, latencies breakdown, tools/error_code, output_latency для VOICE/BEEP/SILENT, clarification→FOLLOW_UP). Логика записи и sanitizer/export покрыты unit-тестами; БД/репозиторий/UI/экспорт/retention/overflow проверены на устройстве на подготовленной БД.
+- **Очистка:** тестовые `assistant_prefs`, `command_history.db`, `cache/history_exports`, временные файлы на устройстве удалены; приложение остановлено; модели на месте (604 МиБ); установлен финальный APK Этапа 6.
+
+### Ограничения
+
+- Журнал хранится только локально в `databases/command_history.db`; при выключенном журнале новые записи не пишутся, а сохранённые не удаляются автоматически до явной очистки или повторного включения (тогда применяется retention).
+- `llm_latency_ms` берётся из native `llm_total_ms` (TurnTrace), `asr_latency_ms` — из native `asr_ms`, `mcp_latency_ms` — сумма `mcp_call_ms` за ход; при отсутствии события поле остаётся null.
+- `output_latency_ms` для SILENT — null; для VOICE/BEEP измеряется до завершения воспроизведения, при отсутствии callback используется fallback 20 с (поле остаётся null).
+- `wake_source`: FOLLOW_UP для clarification follow-up (окно 60 с) и продолжения диалога; WAKE_WORD для wake word; MANUAL для остальных manual-активаций.
+- Имена устройств/сущностей и raw MCP arguments/results не сохраняются; отдельного переключателя для них нет (не требуется для базового журнала).
