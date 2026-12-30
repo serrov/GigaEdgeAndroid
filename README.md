@@ -273,11 +273,15 @@ MainActivity ──bind──► AssistantService (foreground, type=microphone, 
 |---|---|
 | ОС для сборки | Windows 10/11 (PowerShell, Git Bash; WSL/VM/Docker не требуются) |
 | JDK | 17 (Temurin 17, `JAVA_HOME`) |
-| Android SDK | platform `android-34`, build-tools `34.0.0`, platform-tools |
+| Android SDK | platform `android-35` (compileSdk 35, targetSdk 34), build-tools `36.0.0`, platform-tools |
 | Android NDK | 29.0.14206865 (r29) |
 | CMake | 3.22.1 (из Android SDK) + Ninja |
 | Gradle / AGP / Kotlin | 8.10.2 (wrapper) / 8.7.3 / 2.0.21 |
 | Устройство | любой Android 13+ (API 31+), `arm64-v8a` (тестировалось на POCO M4 Pro 4G) |
+
+GigaEdge Enhance Android SDK v1.0.0 и модель `quality48` подключены локальными AAR в
+`GigaEdgeAndroid/app/libs/` (официальный release, SHA-256 зафиксированы в `PROGRESS.md`).
+Лицензия и third-party notices — в `licenses/giga-edge-enhance/`.
 
 ## Сборка runtime SDK
 

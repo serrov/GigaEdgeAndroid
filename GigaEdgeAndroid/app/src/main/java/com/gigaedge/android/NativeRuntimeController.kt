@@ -1,6 +1,7 @@
 package com.gigaedge.android
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -13,6 +14,10 @@ import android.util.Log
 import com.gigaedge.android.diagnostics.DiagnosticEvent
 import com.gigaedge.android.diagnostics.NativeDiagnosticParser
 import com.gigaedge.android.dialogue.ReplyOutcome
+import com.gigaedge.android.enhance.AndroidEnhanceProcessorFactory
+import com.gigaedge.android.enhance.EnhanceModelInfo
+import com.gigaedge.android.enhance.EnhanceState
+import com.gigaedge.android.enhance.NoiseSuppressionController
 import com.gigaedge.android.settings.ReplyOutputMode
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -38,7 +43,12 @@ import kotlin.math.sqrt
  *
  * Остановка сначала освобождает микрофон и динамик, затем уничтожает native runtime.
  */
-class NativeRuntimeController(private val listener: Listener) {
+class NativeRuntimeController(
+    context: Context,
+    private val listener: Listener,
+) {
+
+    private val appContext = context.applicationContext
 
     interface Listener {
         fun onEngineLoading()
@@ -54,6 +64,7 @@ class NativeRuntimeController(private val listener: Listener) {
         fun onTtsPlaybackCompleted(durationMs: Double)
         fun onDiagnosticEvent(event: DiagnosticEvent)
         fun onMicLevel(percent: Int)
+        fun onEnhanceStateChanged(state: EnhanceState)
     }
 
     private enum class State { IDLE, LOADING, RUNNING }
@@ -81,6 +92,67 @@ class NativeRuntimeController(private val listener: Listener) {
     @Volatile
     private var activeTrack: AudioTrack? = null
 
+    @Volatile
+    private var noiseSuppressionDesired = false
+
+    @Volatile
+    private var normalizationDesired = false
+
+    @Volatile
+    private var noiseController: NoiseSuppressionController? = null
+
+    @Volatile
+    private var enhanceState = EnhanceState()
+
+    /** Этап 8: один Processor на audio session, создаётся/закрывается в micLoop. */
+    private fun createNoiseController(): NoiseSuppressionController {
+        val initialStatus = EnhanceModelInfo.detect(appContext)
+        val controller = NoiseSuppressionController(
+            processorFactory = AndroidEnhanceProcessorFactory(appContext),
+            detectModelStatus = { EnhanceModelInfo.detect(appContext) },
+            sampleRateHz = RECORD_RATE,
+            chunkFrames = CHUNK_SAMPLES,
+            initialNoiseSuppression = noiseSuppressionDesired,
+            initialNormalization = normalizationDesired,
+            onStateChanged = { state -> publishEnhanceState(state) },
+        )
+        enhanceState = enhanceState.copy(
+            requestedNoiseSuppression = noiseSuppressionDesired,
+            requestedNormalization = normalizationDesired,
+            modelStatus = initialStatus,
+        )
+        return controller
+    }
+
+    private fun publishEnhanceState(state: EnhanceState) {
+        enhanceState = state
+        post { listener.onEnhanceStateChanged(state) }
+    }
+
+    fun currentEnhanceState(): EnhanceState = enhanceState
+
+    /** Живое переключение шумоподавления: применяется на следующем 50-мс чанке micLoop. */
+    fun setNoiseSuppressionEnabled(enabled: Boolean) {
+        noiseSuppressionDesired = enabled
+        val controller = noiseController
+        if (controller != null) {
+            controller.setNoiseSuppressionEnabled(enabled)
+        } else {
+            enhanceState = enhanceState.copy(requestedNoiseSuppression = enabled)
+        }
+    }
+
+    /** Живое переключение нормализации громкости Enhance. */
+    fun setNormalizationEnabled(enabled: Boolean) {
+        normalizationDesired = enabled
+        val controller = noiseController
+        if (controller != null) {
+            controller.setNormalizationEnabled(enabled)
+        } else {
+            enhanceState = enhanceState.copy(requestedNormalization = enabled)
+        }
+    }
+
     /** До этого момента (elapsedRealtime) микрофон в native runtime заменяется тишиной. */
     @Volatile
     private var suppressMicUntilMs = 0L
@@ -101,13 +173,23 @@ class NativeRuntimeController(private val listener: Listener) {
         haUrl: String = "",
         haToken: String = "",
         caInfoPath: String = "",
-        replyOutputMode: ReplyOutputMode = ReplyOutputMode.VOICE
+        replyOutputMode: ReplyOutputMode = ReplyOutputMode.VOICE,
+        noiseSuppressionEnabled: Boolean = false,
+        volumeNormalizationEnabled: Boolean = false,
     ) {
         synchronized(lock) {
             if (state != State.IDLE) return
             state = State.LOADING
             cancelRequested = false
         }
+        noiseSuppressionDesired = noiseSuppressionEnabled
+        normalizationDesired = volumeNormalizationEnabled
+        enhanceState = EnhanceState(
+            requestedNoiseSuppression = noiseSuppressionEnabled,
+            requestedNormalization = volumeNormalizationEnabled,
+            modelStatus = EnhanceModelInfo.detect(appContext),
+        )
+        post { listener.onEnhanceStateChanged(enhanceState) }
         // start() может вызываться из фонового потока сервиса: все колбэки listener
         // должны приходить только в главный поток.
         post { listener.onEngineLoading() }
@@ -190,6 +272,11 @@ class NativeRuntimeController(private val listener: Listener) {
         micThread = null
         ttsThread = null
         eventThread = null
+        try {
+            noiseController?.close()
+        } catch (_: Throwable) {
+        }
+        noiseController = null
         releaseAudio()
         try {
             NativeEngine.nativeDestroy(currentHandle)
@@ -305,6 +392,15 @@ class NativeRuntimeController(private val listener: Listener) {
             }
             Log.i(TAG, "AudioRecord started: 16000 Hz, mono, PCM16")
 
+            val controller = createNoiseController()
+            noiseController = controller
+            publishEnhanceState(controller.state)
+            Log.i(
+                TAG,
+                "Enhance controller ready: noise=${noiseSuppressionDesired}, " +
+                    "normalization=${normalizationDesired}, model_status=${controller.state.modelStatus}"
+            )
+
             val chunk = ShortArray(CHUNK_SAMPLES)
             val silence = ShortArray(CHUNK_SAMPLES)
             var filled = 0
@@ -338,19 +434,29 @@ class NativeRuntimeController(private val listener: Listener) {
                 }
 
                 if (filled == chunk.size) {
+                    val inputPcm: ShortArray
                     if (SystemClock.elapsedRealtime() < suppressMicUntilMs) {
                         if (!micMutedLogged) {
                             micMutedLogged = true
                             Log.i(TAG, "mic input muted during reply playback")
                         }
-                        NativeEngine.nativePushAudio(engineHandle, silence, silence.size)
+                        inputPcm = silence
                     } else {
                         if (micMutedLogged) {
                             micMutedLogged = false
                             Log.i(TAG, "mic input restored after reply playback")
                         }
-                        NativeEngine.nativePushAudio(engineHandle, chunk, chunk.size)
+                        inputPcm = chunk
                     }
+                    // Единственный microphone pipeline: при выключенном Enhance controller
+                    // возвращает тот же массив PCM16 (byte-for-byte bypass); иначе —
+                    // PCM16 -> FloatArray -> Processor -> FloatArray -> PCM16 на этом же потоке.
+                    val processed = try {
+                        controller.process(inputPcm, CHUNK_SAMPLES)
+                    } catch (_: Throwable) {
+                        inputPcm
+                    }
+                    NativeEngine.nativePushAudio(engineHandle, processed, processed.size)
                     filled = 0
                 }
             }
@@ -360,6 +466,20 @@ class NativeRuntimeController(private val listener: Listener) {
                 reportRuntimeError(error.message ?: error.javaClass.simpleName)
             }
         } finally {
+            val controller = noiseController
+            if (controller != null) {
+                try {
+                    controller.close()
+                    Log.i(
+                        TAG,
+                        "Enhance processor closed: status=${controller.state.modelStatus}, " +
+                            "fallback=${controller.state.fallbackReason?.wire ?: "none"}"
+                    )
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Enhance close failed: ${error.javaClass.simpleName}")
+                }
+                if (noiseController === controller) noiseController = null
+            }
             try {
                 record.stop()
             } catch (_: IllegalStateException) {

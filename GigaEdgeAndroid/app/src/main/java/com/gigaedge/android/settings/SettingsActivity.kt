@@ -22,6 +22,10 @@ import android.widget.Spinner
 import android.widget.TextView
 import com.gigaedge.android.AssistantService
 import com.gigaedge.android.R
+import com.gigaedge.android.enhance.EnhanceModelInfo
+import com.gigaedge.android.enhance.EnhanceModelStatus
+import com.gigaedge.android.enhance.EnhanceState
+import com.gigaedge.android.enhance.EnhanceTexts
 import com.gigaedge.android.history.CommandHistoryActivity
 import com.gigaedge.android.history.CommandHistoryRepository
 import com.gigaedge.android.homeassistant.RoomArea
@@ -70,6 +74,12 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var historyRetentionSpinner: Spinner
     private lateinit var historyOpenButton: Button
     private lateinit var historyActionStatusText: TextView
+    private lateinit var noiseSuppressionSwitch: CheckBox
+    private lateinit var volumeNormalizationSwitch: CheckBox
+    private lateinit var enhanceModelStatusText: TextView
+    private lateinit var enhanceTelemetryText: TextView
+    private lateinit var enhanceWarningText: TextView
+    private lateinit var enhanceActionStatusText: TextView
     private lateinit var backButton: Button
 
     private var assistantService: AssistantService? = null
@@ -80,7 +90,16 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private var loadingContinuation = false
     private var loadingWakeSensitivity = false
     private var loadingHistory = false
+    private var loadingAudio = false
     private val historyRepository by lazy { CommandHistoryRepository.getInstance(applicationContext) }
+
+    private val audioStatusHandler = Handler(Looper.getMainLooper())
+    private val audioStatusTick = object : Runnable {
+        override fun run() {
+            updateEnhanceUi()
+            audioStatusHandler.postDelayed(this, AUDIO_STATUS_INTERVAL_MS)
+        }
+    }
 
     private val diagnosticsHandler = Handler(Looper.getMainLooper())
     private val diagnosticsTick = object : Runnable {
@@ -152,6 +171,12 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         historyRetentionSpinner = findViewById(R.id.historyRetentionSpinner)
         historyOpenButton = findViewById(R.id.historyOpenButton)
         historyActionStatusText = findViewById(R.id.historyActionStatusText)
+        noiseSuppressionSwitch = findViewById(R.id.noiseSuppressionSwitch)
+        volumeNormalizationSwitch = findViewById(R.id.volumeNormalizationSwitch)
+        enhanceModelStatusText = findViewById(R.id.enhanceModelStatusText)
+        enhanceTelemetryText = findViewById(R.id.enhanceTelemetryText)
+        enhanceWarningText = findViewById(R.id.enhanceWarningText)
+        enhanceActionStatusText = findViewById(R.id.enhanceActionStatusText)
         backButton = findViewById(R.id.settingsBackButton)
 
         savedSettings = AssistantSettingsRepository.load(this)
@@ -161,6 +186,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         renderContinuation()
         renderWakeSensitivity()
         renderHistory()
+        renderAudio()
         wakeDiagnosticsSwitch.isChecked = savedInstanceState?.getBoolean(KEY_WAKE_DIAGNOSTICS, false) == true
         updateWakeDiagnostics()
         replyModeGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -208,6 +234,12 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         historyOpenButton.setOnClickListener {
             startActivity(Intent(this, CommandHistoryActivity::class.java))
         }
+        noiseSuppressionSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!loadingAudio) saveNoiseSuppression(checked)
+        }
+        volumeNormalizationSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!loadingAudio) saveVolumeNormalization(checked)
+        }
 
         roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
         roomSaveButton.setOnClickListener { saveRoomSelection() }
@@ -234,10 +266,13 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
             }
         }
         if (wakeDiagnosticsSwitch.isChecked) startWakeDiagnostics()
+        audioStatusHandler.removeCallbacks(audioStatusTick)
+        audioStatusHandler.post(audioStatusTick)
     }
 
     override fun onStop() {
         stopWakeDiagnostics()
+        audioStatusHandler.removeCallbacks(audioStatusTick)
         if (serviceBound) {
             assistantService?.removeListener(this)
             try {
@@ -256,6 +291,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
             refreshRoomCatalog()
             if (wakeDiagnosticsSwitch.isChecked) updateWakeDiagnostics()
         }
+        if (::enhanceTelemetryText.isInitialized) updateEnhanceUi()
     }
 
     private fun refreshRoomCatalog() {
@@ -587,6 +623,119 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
 
     private fun formatThreshold(value: Float): String = String.format(Locale.US, "%.3f", value)
 
+    private fun renderAudio() {
+        loadingAudio = true
+        noiseSuppressionSwitch.isChecked = savedSettings.noiseSuppressionEnabled
+        volumeNormalizationSwitch.isChecked = savedSettings.volumeNormalizationEnabled
+        loadingAudio = false
+        updateEnhanceUi()
+    }
+
+    private fun saveNoiseSuppression(enabled: Boolean) {
+        val updated = savedSettings.copy(noiseSuppressionEnabled = enabled)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            assistantService?.applyNoiseSuppressionSetting(enabled)
+            enhanceActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_audio_saved_active
+                else R.string.settings_audio_saved_offline
+            )
+            val service = assistantService
+            if (service != null) {
+                updateEnhanceUi()
+            } else {
+                renderAudio()
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "noise suppression save failed: ${error.javaClass.simpleName}")
+            renderAudio()
+            enhanceActionStatusText.text = getString(
+                R.string.settings_audio_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun saveVolumeNormalization(enabled: Boolean) {
+        val updated = savedSettings.copy(volumeNormalizationEnabled = enabled)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            assistantService?.applyVolumeNormalizationSetting(enabled)
+            enhanceActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_audio_saved_active
+                else R.string.settings_audio_saved_offline
+            )
+            val service = assistantService
+            if (service != null) {
+                updateEnhanceUi()
+            } else {
+                renderAudio()
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "volume normalization save failed: ${error.javaClass.simpleName}")
+            renderAudio()
+            enhanceActionStatusText.text = getString(
+                R.string.settings_audio_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun updateEnhanceUi() {
+        if (!::enhanceModelStatusText.isInitialized) return
+        val state = assistantService?.currentEnhanceState() ?: EnhanceState(
+            requestedNoiseSuppression = savedSettings.noiseSuppressionEnabled,
+            requestedNormalization = savedSettings.volumeNormalizationEnabled,
+            modelStatus = EnhanceModelInfo.detect(this),
+        )
+        val modelText = when (state.modelStatus) {
+            EnhanceModelStatus.INSTALLED -> getString(
+                R.string.settings_audio_model_installed,
+                EnhanceModelInfo.sizeLabel(),
+            )
+            EnhanceModelStatus.MISSING -> getString(R.string.settings_audio_model_missing)
+            EnhanceModelStatus.ERROR -> getString(R.string.settings_audio_model_error)
+        }
+        if (enhanceModelStatusText.text.toString() != modelText) {
+            enhanceModelStatusText.text = modelText
+        }
+
+        val telemetryText = when {
+            state.fallbackActive -> getString(
+                R.string.settings_audio_telemetry_bypass,
+                EnhanceTexts.fallbackReason(this, state),
+                state.lowPerformanceCount,
+            )
+            state.active -> {
+                val mean = state.processingMeanMs
+                if (mean == null) {
+                    getString(R.string.settings_audio_telemetry_warmup, state.lowPerformanceCount)
+                } else {
+                    getString(
+                        R.string.settings_audio_telemetry_active,
+                        String.format(Locale.US, "%.2f", mean),
+                        state.lowPerformanceCount,
+                    )
+                }
+            }
+            state.requestedActive -> getString(R.string.settings_audio_telemetry_pending)
+            else -> getString(R.string.settings_audio_telemetry_idle)
+        }
+        if (enhanceTelemetryText.text.toString() != telemetryText) {
+            enhanceTelemetryText.text = telemetryText
+        }
+
+        if (state.fallbackActive) {
+            enhanceWarningText.text = EnhanceTexts.warning(this, state)
+            enhanceWarningText.visibility = View.VISIBLE
+        } else {
+            enhanceWarningText.text = ""
+            enhanceWarningText.visibility = View.GONE
+        }
+    }
+
     private fun renderHistory() {
         loadingHistory = true
         historySwitch.isChecked = savedSettings.commandHistoryEnabled
@@ -692,6 +841,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         private const val TAG = "GigaEdgeSettings"
         private const val KEY_WAKE_DIAGNOSTICS = "wake_diagnostics_visible"
         private const val WAKE_DIAGNOSTICS_INTERVAL_MS = 500L
+        private const val AUDIO_STATUS_INTERVAL_MS = 1_000L
         private val WINDOW_SECONDS = listOf(5, 10, 20)
         private val RETENTION_DAYS = listOf(1, 7, 30)
     }

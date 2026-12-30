@@ -57,6 +57,7 @@ object DiagnosticsInfoCollector {
             roomSelected = !settings.roomName.isNullOrBlank(),
             commandHistoryEnabled = settings.commandHistoryEnabled,
             commandHistoryRetentionDays = settings.commandHistoryRetentionDays,
+            volumeNormalizationEnabled = settings.volumeNormalizationEnabled,
         )
     }
 

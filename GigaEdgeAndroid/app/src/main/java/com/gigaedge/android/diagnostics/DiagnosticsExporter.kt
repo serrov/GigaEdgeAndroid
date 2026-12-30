@@ -30,6 +30,7 @@ data class ExportFeatureConfig(
     val roomSelected: Boolean,
     val commandHistoryEnabled: Boolean,
     val commandHistoryRetentionDays: Int,
+    val volumeNormalizationEnabled: Boolean = false,
 )
 
 data class ExportInput(
@@ -150,6 +151,7 @@ object DiagnosticsExporter {
         put("conversation_continuation_enabled", feature.conversationContinuationEnabled)
         put("conversation_window_seconds", feature.conversationWindowSeconds)
         put("noise_suppression_enabled", feature.noiseSuppressionEnabled)
+        put("volume_normalization_enabled", feature.volumeNormalizationEnabled)
         put("mcp_mode", feature.mcpMode)
         put("room_selected", feature.roomSelected)
         put("command_history_enabled", feature.commandHistoryEnabled)

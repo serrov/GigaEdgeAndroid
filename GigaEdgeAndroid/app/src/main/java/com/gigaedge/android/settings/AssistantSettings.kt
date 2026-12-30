@@ -27,4 +27,5 @@ data class AssistantSettings(
     val commandHistoryEnabled: Boolean = false,
     val commandHistoryRetentionDays: Int = 7,
     val noiseSuppressionEnabled: Boolean = false,
+    val volumeNormalizationEnabled: Boolean = false,
 )

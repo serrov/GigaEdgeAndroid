@@ -23,6 +23,10 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ProgressBar
 import android.widget.TextView
+import com.gigaedge.android.enhance.EnhanceState
+import com.gigaedge.android.enhance.EnhanceTexts
+import com.gigaedge.android.settings.AssistantSettingsRepository
+import com.gigaedge.android.settings.ReplyOutputMode
 import java.util.Locale
 
 /**
@@ -50,6 +54,8 @@ class MainActivity : Activity() {
 
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
+    private lateinit var compactStatusText: TextView
+    private lateinit var enhanceWarningText: TextView
     private lateinit var errorText: TextView
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
@@ -88,6 +94,7 @@ class MainActivity : Activity() {
     private var serviceBound = false
     private var state: ShellState = ShellState.IDLE
     private var errorMessage: String? = null
+    private var lastEnhanceState: EnhanceState? = null
 
     private val snapshotListener = AssistantService.UiListener { snapshot -> applySnapshot(snapshot) }
 
@@ -196,6 +203,8 @@ class MainActivity : Activity() {
 
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
+        compactStatusText = findViewById(R.id.compactStatusText)
+        enhanceWarningText = findViewById(R.id.enhanceWarningText)
         errorText = findViewById(R.id.errorText)
         startButton = findViewById(R.id.startButton)
         stopButton = findViewById(R.id.stopButton)
@@ -281,6 +290,7 @@ class MainActivity : Activity() {
         // Настройки могли измениться на экране Home Assistant — перечитываем их из prefs.
         reloadTestMcpFields()
         updateHaSummary()
+        if (::compactStatusText.isInitialized) updateCompactIndicator()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -354,7 +364,44 @@ class MainActivity : Activity() {
         }
         engineLevelBar.progress = snapshot.micLevel
         engineLevelText.text = getString(R.string.mic_level_format, snapshot.micLevel)
+        lastEnhanceState = snapshot.enhanceState
+        updateCompactIndicator()
         render()
+    }
+
+    private fun updateCompactIndicator() {
+        val serviceActive = state == ShellState.LOADING ||
+            state == ShellState.RUNNING ||
+            state == ShellState.PAUSED
+        val active = if (serviceActive) assistantService?.activeSettingsSnapshot() else null
+        val settings = active ?: AssistantSettingsRepository.load(this)
+        val modeLabel = getString(
+            when (settings.replyOutputMode) {
+                ReplyOutputMode.VOICE -> R.string.reply_mode_voice_short
+                ReplyOutputMode.BEEP -> R.string.reply_mode_beep_short
+                ReplyOutputMode.SILENT -> R.string.reply_mode_silent_short
+            }
+        )
+        val roomLabel = settings.roomName?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.main_compact_room_none)
+        val noiseLabel = getString(
+            if (settings.noiseSuppressionEnabled) R.string.main_compact_on
+            else R.string.main_compact_off
+        )
+        compactStatusText.text = getString(
+            R.string.main_compact_status,
+            modeLabel,
+            roomLabel,
+            noiseLabel,
+        )
+        val enhance = assistantService?.currentEnhanceState() ?: lastEnhanceState
+        if (enhance?.fallbackActive == true) {
+            enhanceWarningText.text = EnhanceTexts.warning(this, enhance)
+            enhanceWarningText.visibility = View.VISIBLE
+        } else {
+            enhanceWarningText.text = ""
+            enhanceWarningText.visibility = View.GONE
+        }
     }
 
     private fun showLocalError(message: String) {

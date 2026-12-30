@@ -223,6 +223,34 @@
     <string name="settings_wake_diag_waiting">Ожидание событий spotter (порог %1$s)…</string>
     <string name="settings_wake_diag_event">Сигнал spotter: score %2$s · событие %1$s · %3$d с назад · порог %4$s</string>
 
+    <string name="settings_audio_title">Аудио</string>
+    <string name="settings_audio_note">GigaEdge Enhance обрабатывает входной поток микрофона (16 кГц, моно, PCM16) до передачи в Giga Edge. По умолчанию оба режима выключены; при выключении используется исходный PCM без изменений. Переключатели применяются без перезапуска ассистента.</string>
+    <string name="settings_audio_noise_switch">Шумоподавление (GigaEdge Enhance, quality48)</string>
+    <string name="settings_audio_normalization_switch">Нормализация громкости (Enhance)</string>
+    <string name="settings_audio_model_installed">Модель Enhance (quality48): установлена — встроена в APK отдельным model AAR, %1$s.</string>
+    <string name="settings_audio_model_missing">Модель Enhance (quality48): отсутствует. Шумоподавление будет работать в режиме bypass.</string>
+    <string name="settings_audio_model_error">Модель Enhance (quality48): ошибка загрузки. Шумоподавление будет работать в режиме bypass.</string>
+    <string name="settings_audio_telemetry_idle">Enhance: выключено (исходный PCM).</string>
+    <string name="settings_audio_telemetry_pending">Enhance: включится при следующем запуске ассистента.</string>
+    <string name="settings_audio_telemetry_warmup">Enhance: запуск/прогрев… · low-performance: %1$d.</string>
+    <string name="settings_audio_telemetry_active">Enhance: активно · средняя обработка %1$s мс · low-performance: %2$d.</string>
+    <string name="settings_audio_telemetry_bypass">Enhance: bypass (%1$s) · low-performance: %2$d.</string>
+    <string name="settings_audio_saved_active">Сохранено и применяется без перезапуска ассистента.</string>
+    <string name="settings_audio_saved_offline">Сохранено и будет применено при следующем запуске ассистента.</string>
+    <string name="settings_audio_error_save">Не удалось сохранить настройку аудио: %1$s</string>
+    <string name="enhance_reason_model_missing">модель quality48 не найдена</string>
+    <string name="enhance_reason_init_error">ошибка инициализации: %1$s</string>
+    <string name="enhance_reason_process_error">ошибка обработки: %1$s</string>
+    <string name="enhance_reason_low_performance">перегрузка процессора (latency %1$s с)</string>
+    <string name="enhance_warning_bypass">Обработка Enhance переключена на bypass: %1$s. Wake Word и ASR продолжают работать на исходном PCM.</string>
+    <string name="main_compact_status">Ответ: %1$s · Комната: %2$s · Шумоподавление: %3$s</string>
+    <string name="main_compact_room_none">не задана</string>
+    <string name="main_compact_on">вкл</string>
+    <string name="main_compact_off">выкл</string>
+    <string name="reply_mode_voice_short">Голос</string>
+    <string name="reply_mode_beep_short">Сигналы</string>
+    <string name="reply_mode_silent_short">Без звука</string>
+
     <string name="diagnostics_open">Диагностика…</string>
     <string name="diagnostics_title">Диагностика</string>
     <string name="diagnostics_subtitle">Системные показатели, задержки этапов голосового цикла и безопасный экспорт. Экран не записывает аудио и не хранит transcript/ответы.</string>
@@ -271,6 +299,7 @@
     <string name="diagnostics_input_audio_format">16 кГц, моно, PCM16 (AudioRecord)</string>
     <string name="diagnostics_line_output_mode">Режим ответа: %1$s</string>
     <string name="diagnostics_line_noise">Шумоподавление: %1$s</string>
+    <string name="diagnostics_line_enhance_telemetry">Enhance: средняя обработка %1$s мс · low-performance: %2$d</string>
     <string name="diagnostics_state_record_active">16 кГц, моно, PCM16 — активен</string>
     <string name="diagnostics_state_record_inactive">не активен</string>
     <string name="diagnostics_state_track_playing">активен (воспроизведение TTS)</string>
@@ -282,7 +311,10 @@
     <string name="diagnostics_runtime_paused">пауза (аудио-фокус)</string>
     <string name="diagnostics_runtime_error">ошибка</string>
     <string name="diagnostics_noise_on">включено</string>
-    <string name="diagnostics_noise_off">выключено</string>
+    <string name="diagnostics_noise_off">выключено (исходный PCM)</string>
+    <string name="diagnostics_noise_active">включено (активно)</string>
+    <string name="diagnostics_noise_bypass">включено (bypass: %1$s)</string>
+    <string name="diagnostics_noise_normalization_only">нормализация громкости (без шумоподавления)</string>
     <string name="diagnostics_service_na">N/A (сервис не запущен)</string>
     <string name="diagnostics_errors_none">Ошибок нет</string>
     <string name="diagnostics_errors_line">Ошибки: %1$s</string>
@@ -370,6 +402,7 @@
     <string name="models_version_none">—</string>
     <string name="models_installed_at">Установлено (UTC): %1$s</string>
     <string name="models_legacy_note">Локальный install manifest отсутствует; проверка выполнена по pinned-каталогу.</string>
+    <string name="models_enhance_summary">GigaEdge Enhance: quality48 встроена отдельным model AAR в APK (%1$s, SHA-256 проверен, лицензия MIT + third-party notices); шумоподавление по умолчанию выключено и не входит в загрузку основной модели.</string>
     <string name="models_backup_available">Предыдущий комплект сохранён для отката.</string>
     <string name="models_backup_none"></string>
     <string name="models_catalog_error">Ошибка каталога моделей: %1$s</string>

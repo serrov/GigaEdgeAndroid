@@ -17,6 +17,7 @@ object SettingsMigration {
     const val KEY_COMMAND_HISTORY_ENABLED = "command_history_enabled"
     const val KEY_COMMAND_HISTORY_RETENTION_DAYS = "command_history_retention_days"
     const val KEY_NOISE_SUPPRESSION_ENABLED = "noise_suppression_enabled"
+    const val KEY_VOLUME_NORMALIZATION_ENABLED = "volume_normalization_enabled"
 
     val CONTENT_KEYS: List<String> = listOf(
         KEY_REPLY_OUTPUT_MODE,
@@ -30,6 +31,7 @@ object SettingsMigration {
         KEY_COMMAND_HISTORY_ENABLED,
         KEY_COMMAND_HISTORY_RETENTION_DAYS,
         KEY_NOISE_SUPPRESSION_ENABLED,
+        KEY_VOLUME_NORMALIZATION_ENABLED,
     )
 
     val ALL_KEYS: List<String> = CONTENT_KEYS + KEY_SCHEMA_VERSION
@@ -156,6 +158,10 @@ object SettingsMigration {
                 KEY_NOISE_SUPPRESSION_ENABLED,
                 defaults.noiseSuppressionEnabled,
             ),
+            volumeNormalizationEnabled = parseBoolean(
+                KEY_VOLUME_NORMALIZATION_ENABLED,
+                defaults.volumeNormalizationEnabled,
+            ),
         )
     }
 
@@ -178,6 +184,7 @@ object SettingsMigration {
             .takeIf { it in ALLOWED_RETENTION_DAYS }
             ?.toString(),
         KEY_NOISE_SUPPRESSION_ENABLED to settings.noiseSuppressionEnabled.toString(),
+        KEY_VOLUME_NORMALIZATION_ENABLED to settings.volumeNormalizationEnabled.toString(),
     )
 
     private const val MAX_ROOM_VALUE_LENGTH = 200

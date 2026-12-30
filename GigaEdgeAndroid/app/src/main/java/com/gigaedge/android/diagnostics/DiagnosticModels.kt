@@ -33,7 +33,7 @@ object DiagnosticMetrics {
     /** Причина, по которой метрика пока не измеряется (для N/A в UI и пояснения в экспорте). */
     fun unavailableReason(metric: String): String? = when (metric) {
         LLM_FIRST_TOKEN -> "SDK не отдаёт timestamp первого токена"
-        NOISE_PROCESSING -> "Enhance не подключён (этап 8)"
+        NOISE_PROCESSING -> "Enhance выключен или ещё нет замеров"
         else -> null
     }
 }

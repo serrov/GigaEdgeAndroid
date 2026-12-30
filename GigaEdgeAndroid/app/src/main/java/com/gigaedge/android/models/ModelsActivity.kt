@@ -364,6 +364,12 @@ class ModelsActivity : Activity() {
             if (currentReport.usedCatalogFallback && currentReport.state != ModelState.NOT_INSTALLED && currentReport.state != ModelState.CORRUPTED) {
                 extras.append('\n').append(getString(R.string.models_legacy_note))
             }
+            extras.append('\n').append(
+                getString(
+                    R.string.models_enhance_summary,
+                    com.gigaedge.android.enhance.EnhanceModelInfo.sizeLabel(),
+                )
+            )
             statusText.text = extras.toString()
             if (currentReport.errors.isNotEmpty()) {
                 val shown = currentReport.errors.take(6).joinToString("\n")

@@ -1034,3 +1034,76 @@
 - Проверка `lib_version` повторяет правило SDK `CheckIfCompatible` (major 1, minor ≤ 1.35), т.к. отдельного публичного API версии в установленных заголовках SDK нет; инференс при проверке не запускается.
 - При прерванном переключении каталогов `recoverIfNeeded` возвращает backup на место при следующем запуске приложения/сервиса; staging с частично скачанными файлами сохраняется для resume.
 - Ошибки/повреждения staging не заменяют рабочий комплект: установка выполняется только после полной SHA-256 и структурной проверки.
+
+## Этап 8 (0.7.0) — GigaEdge Enhance (шумоподавление)
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `996a31d`
+- **Статус:** код, unit-тесты, сборка и базовые проверки на POCO выполнены. Акустические сценарии (20 фраз на сценарий on/off в 5 условиях), реальный low-performance/fallback на устройстве и 30-минутный CPU/thermal soak не выполнены — требуется ручной голосовой тест.
+
+### Зависимость Enhance (pinned release)
+
+- Исследован `https://github.com/salute-developers/giga-edge-enhance`: `v1.0.1` (`61d0b2c20d7116dad3604be6fb18a93a97541090`) — тег/исходники без опубликованных Android-бинарников; сборка `v1.0.1` из исходников через Gradle modules на Windows упала на CPM-клоне TFLite (`Filename too long` для путей `tensorflow/compiler/xla/mlir_hlo/...`, лог `logs/stage-08/enhance-gradle-build.log`).
+- Использован официальный pinned release **`v1.0.0`** (commit `d55d693be6c73df4804f296687e4e4bbb5783938`): `gigaedge-enhance-android-v1.0.0.zip` (39 922 374 байта, SHA-256 `4a47d62193731b300549772b701145abe1978cc73a5d0ae6a3138b73fe7ecf35`, совпадает с `SHA256SUMS` релиза). AAR содержат namespace `com.gigaedge.enhance` и публичный API `Processor`/`Features`/`Models`/`Settings`/`Telemetry`/`LowPerformanceEvent`, совпадающий с документацией v1.0.1 (`Processor.kt`, `docs-api-reference`).
+- Локально закреплены в `GigaEdgeAndroid/app/libs/`:
+  - `gigaedge-enhance-sdk-1.0.0-release.aar` — 22 920 206 байт, SHA-256 `4a16b94e361a90d095476208afd026791aec747bfcc9324461d98168160e8a72`;
+  - `gigaedge-enhance-model-quality48-1.0.0-release.aar` — 8 040 806 байт, SHA-256 `338198190c7c3c7ae92557b3f78e2e7099063d16a83b22cb1c8fa2b83dd9231c`; asset `assets/enhance/models/quality48.enhance` — 9 161 208 байт, SHA-256 `59369cd262108604338d4d34af7b5b60d0703c64499e29f728e7cffa2f7e3967` (совпадает с LFS-объектом `quality48.enhance` из v1.0.1).
+- Лицензия SDK/модели: MIT (`LICENSE.txt`), third-party notices из release zip сохранены в `GigaEdgeAndroid/licenses/giga-edge-enhance/` (включая soxr LGPL, TFLite, Eigen, etc.).
+- **AndroidX:** AAR использует `androidx.annotation.Keep` только как compile-time аннотацию; в `app/build.gradle.kts` AndroidX-зависимости не добавлялись, сборка/рантайм без AndroidX работают.
+- **Gradle/SDK compatibility (Windows):** установлены `platforms;android-35` и `build-tools;36.0.0`; в `app/build.gradle.kts` подняты `compileSdk = 35`, `buildToolsVersion = "36.0.0"`; `targetSdk = 34`, `minSdk = 31`, AGP `8.7.3`, Kotlin `2.0.21`, NDK `29.0.14206865` сохранены. Сборка проходит.
+- **Размер/упаковка модели:** официальный SDK загружает модели только через merged assets (`Models.available(context)`), API загрузки модели из внешнего файла нет; поэтому `quality48` подключена отдельным официальным `model AAR` (9,16 МБ asset, 8,7 МиБ) и упакована в APK. В APK оставлен только `arm64-v8a` (`packaging.jniLibs.excludes` для armeabi-v7a/x86/x86_64): `libgigaedge-enhance-sdk.so` 5,56 МБ + `libtensorflow-lite.so` 6,06 МБ. APK вырос с 52 078 855 до **73 264 165 байт (+21,2 МБ)**. В экране «Менеджер моделей» показывается строка о встроенной модели Enhance и её размере; загрузка основной модели не затрагивается.
+
+### Реализация
+
+- `enhance/EnhanceModelInfo.kt`: константы pinned SDK/модели, `EnhanceModelStatus` (`INSTALLED`/`MISSING`/`ERROR`), определение статуса через `Models.available(context)`, размер 8,7 МиБ.
+- `enhance/EnhanceProcessor.kt`: `EnhanceTelemetry` (средние/дельта гистограмм, аналог `Telemetry.minus`), `EnhanceLowPerformanceEvent`, интерфейсы `EnhanceProcessor`/`EnhanceProcessorFactory`, продакшн-адаптер `AndroidEnhanceProcessorFactory` над `com.gigaedge.enhance.Processor`.
+- `enhance/AudioPreprocessor.kt`: PCM16 ↔ FloatArray по официальному контракту (`sample / 32768.0f`, `sample * 32767.0f` с `roundToInt` и clamp); chunks 800 сэмплов (50 мс, 16 кГц); учёт warm-up (default `minLatency=64 мс` → 2 стартовых чанка нулевого output по контракту SDK), строгая 1:1 последовательность кадров; `process()` вызывается только в `GigaEdgeMic`.
+- `enhance/NoiseSuppressionController.kt`:
+  - выключено (default): `Processor` не создаётся, возвращается тот же `ShortArray` PCM16 (byte-for-byte bypass);
+  - включено: один `Processor` на audio session (ленивое создание при первом включении), переиспользуется при toggle, `close()` при Stop/ошибке/перегрузке;
+  - `Features(normalization, noiseSuppression="quality48")`; нормализация громкости — отдельная независимая опция (может работать без шумоподавления);
+  - `onLowPerformance` (синхронно в mic-потоке) → текущий чанк сразу raw PCM, `Processor.close()`, причина `LOW_PERFORMANCE`, счётчик/последняя latency/mean; ошибки `setFeatures`/`process`/`telemetry` и отсутствие модели → `INIT_ERROR`/`PROCESS_ERROR`/`MODEL_MISSING` + bypass без остановки ассистента; повторные попытки не выполняются до изменения настроек/перезапуска;
+  - телеметрия: раз в 1 с считается дельта гистограмм (`noiseSuppressionMeanMs` или `normalizationMeanMs`) и публикуется `EnhanceState` (active, fallback, mean, low-perf count, warm-up).
+- `NativeRuntimeController.kt`: конструктор получил `Context`; в `micLoop` создаётся `NoiseSuppressionController` на сессию, вызов `controller.process()` и `nativePushAudio` остаются в единственном mic-потоке; off → исходный массив PCM; во время mute TTS в процессор подаётся silence (чтобы не было устаревшего аудио после unmute); `finally`/`stop()` закрывают контроллер; добавлены `setNoiseSuppressionEnabled`/`setNormalizationEnabled` (живое применение) и `currentEnhanceState()`.
+- `AssistantService.kt`: в `Snapshot` добавлены `replyOutputMode`, `roomName`, `noiseSuppressionEnabled`, `volumeNormalizationEnabled`, `enhanceState`; `savedCompactSnapshot()` сохраняет компактные поля при Stop/ERROR; `applyNoiseSuppressionSetting`/`applyVolumeNormalizationSetting` (живое применение); `onEnhanceStateChanged` пишет `noise_processing_ms` (source `enhance`, meta model/noise/normalization) в `DiagnosticsRecorder`, ошибки `enhance_low_performance`/`enhance_fallback`, логи только статусов/задержек (без аудио/транскриптов).
+- `settings/AssistantSettings.kt`, `SettingsMigration.kt`: `volumeNormalizationEnabled=false` по умолчанию, ключ `volume_normalization_enabled`, обратная совместимость schema 1.
+- `settings/SettingsActivity.kt` + `activity_settings.xml` + `strings.xml`: карточка «Аудио» — переключатели «Шумоподавление (GigaEdge Enhance, quality48)» и «Нормализация громкости (Enhance)»; статус модели (установлена/отсутствует/ошибка + 8,7 МБ); телеметрия (средняя обработка мс, low-performance, прогрев/bypass); предупреждение fallback; применение на лету при активном движке, иначе при следующем запуске.
+- `MainActivity.kt` + `activity_main.xml`: компактный индикатор «Ответ · Комната · Шумоподавление вкл/выкл», предупреждение bypass при fallback.
+- `DiagnosticsActivity.kt`, `DiagnosticModels.kt`, `DiagnosticsExporter.kt`, `DiagnosticsInfoCollector.kt`: реальные состояния шумоподавления (активно/bypass с причиной/выключено/нормализация), строка телеметрии Enhance, `noise_processing_ms` больше не N/A при работе, в JSON-экспорт добавлен `volume_normalization_enabled`.
+- `ModelsActivity.kt`: строка о встроенной модели Enhance (8,7 МБ) в статусе менеджера моделей.
+- `README.md`: требования Android SDK обновлены на platform 35 / build-tools 36.0.0, добавлено примечание о локальных AAR Enhance и лицензиях.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **124**, 0 failures/errors (+20 к этапу 7):
+  - `AudioPreprocessorTest` — 7 (warm-up 64 мс/2 чанка, официальная конвертация PCM16↔float и clamp, порядок/число кадров при warm-up→steady-state, zero-frames, проброс ошибки процессора для fallback, невалидные аргументы);
+  - `NoiseSuppressionControllerTest` — 13 (off по умолчанию byte-for-byte и без создания Processor; один Processor на сессию + reuse при toggle; off→raw PCM; идемпотентный close; missing model; ошибки init/create/process/telemetry → bypass и close; low-performance → bypass текущего чанка, счётчик и причина; дельта телеметрии по интервалу; normalization-only);
+  - `SettingsMigrationTest` обновлён (volume normalization default/round-trip/invalid), `DiagnosticsExporterTest` проверяет `volume_normalization_enabled`.
+- APK: `app/build/outputs/apk/debug/app-debug.apk`, **73 264 165 байт**, SHA-256 `decf8567a42db879accd090b5d1f51a7708dfb0d7a5709f1bc551ead7f37ee0c`. В APK: `lib/arm64-v8a/{libgigaedge-enhance-sdk.so,libtensorflow-lite.so}` и `assets/enhance/models/quality48.enhance`; версия пока `versionCode 7 / 0.6.1` (поднимется на финальном этапе).
+- Логи: `logs/stage-08/` (`enhance-gradle-build.log`, `test-01.log`, `test-02.log`, `gradle-test-build-final.log`, `install*.log`, `logcat-*.txt`, `settings-audio-*.xml`, `diagnostics-ui*.xml`, `models-ui-final.xml`, скриншоты).
+
+### POCO — результаты проверки Этапа 8
+
+- **Default (шумоподавление выключено):** после очистки `assistant_prefs` и холодного запуска главный экран показывает «Ответ: Голос · Комната: не задана · Шумоподавление: выкл»; в настройках оба переключателя сняты, статус «Модель Enhance (quality48): установлена — встроена в APK отдельным model AAR, 8.7 МБ», телеметрия «Enhance: выключено (исходный PCM)». При запуске движка: `engine start: ... noise_suppression=false, volume_normalization=false`; `Enhance controller ready: noise=false, normalization=false, model_status=INSTALLED`; `Processor` не создавался, путь `AudioRecord PCM16 -> nativePushAudio` без изменений.
+- **Живое включение на работающем движке:** переключатель «Шумоподавление» → `Enhance setting applied: noise_suppression=true`, через 50-мс чанк `Enhance state: active=true noise=true normalization=false model=quality48 status=INSTALLED fallback=none low_perf=0`; UI: «Enhance: активно · средняя обработка 7.40 мс · low-performance: 0». Реальный `quality48` загружен из APK asset, native worker работает, крашей нет.
+- **Нормализация громкости:** отдельный переключатель → `active=true ... normalization=true`, телеметрия «0.41 мс» (normalization-only stage); выключение обоих → `Enhance state: active=false noise=false normalization=false`, UI «Enhance: выключено (исходный PCM)». Повторное включение шумоподавления в той же сессии снова дало `active=true ... 7.84 мс` (переиспользование Processor, без пересоздания/креша).
+- **Холодный запуск с сохранённым `noise_suppression_enabled=true`:** `engine start: ... noise_suppression=true`, `Enhance controller ready: noise=true, normalization=false, model_status=INSTALLED`, `Enhance state: active=true ...`; Stop корректно закрыл процессор.
+- **Диагностика:** на работающем движке с включённым шумоподавлением экран диагностики показал `Enhance: средняя обработка 3.34 мс · low-performance: 0`, реальные события `[enhance] latency noise_processing_ms=... model=quality48,noise=true,normalization=false` и агрегат `noise_processing_ms: p50 6.0 · p95 7.4 · mean 5.0 · min 0.4 · max 8.5 мс (n=157)` (до этого были и normalization-only замеры 0.41 мс). Системный срез во время активной обработки: `CPU avg/max 16.4%/17.2%`, thermal «Нормальная», PSS ~730 МБ.
+- **Stop при включённом Enhance:** `Enhance processor closed: status=INSTALLED, fallback=none`, `AudioRecord released`, `service stopped`, `FATAL`/`AndroidRuntime` crash нет — `Processor.close()` вызывается при Stop.
+- **Idle-toggle и очистка:** при остановленном движке включение шумоподавления показывает «Enhance: включится при следующем запуске ассистента» и сохраняет `noise_suppression_enabled=true`, `volume_normalization_enabled=false`; затем тестовые `assistant_prefs` удалены, приложение оставлено в состоянии покоя с дефолтным `выкл`. Финальный APK Этапа 8 установлен на POCO, модель 604 МиБ не тронута.
+- **Менеджер моделей:** строка `GigaEdge Enhance: quality48 встроена отдельным model AAR в APK (8.7 МБ, SHA-256 проверен, лицензия MIT + third-party notices); шумоподавление по умолчанию выключено...` отображается рядом со статусом основной модели.
+
+### Не проверено на POCO / ограничения
+
+- **Не выполнены акустические тесты ТЗ 13.5/13.6:** 20 фраз на сценарий on/off в тихой комнате, с вентилятором/постоянным шумом, речь с 1–2 м, музыка/ТВ на низкой громкости, тишина; сравнение wake hit/miss, false activations, ASR word error qualitatively, «на слух/по PCM реально меняет аудио». Косвенно подтверждено: реальный `quality48` worker активен, даёт ненулевую телеметрию обработки, UI/диагностика получают живые замеры; при выключении путь возвращает исходный PCM (unit-тест + код).
+- **Не выполнены 30-минутный CPU/thermal/battery soak и замер дополнительной нагрузки on/off:** выполнена только короткая активная проверка (~4 минуты суммарно с Stop/Start между сессиями) и системный срез в диагностике. Требуется отдельный 30-минутный прогон с on/off.
+- **Fallback на устройстве не воспроизводился:** сценарии отсутствующей модели/ошибки init/process/low-performance проверены unit-тестами с fake Processor; на реальном `Processor` low-performance не вызывался (загрузка ~3–8 мс на 50-мс чанк).
+- Warm-up после включения/смены features даёт штатные 2 чанка (~100 мс) нулевого выхода SDK (официальный контракт `Processor.process`), затем выход идёт 1:1 по 50-мс чанкам; при выключении/fallback сразу идёт raw PCM. При низкой производительности адаптивная latency SDK может увеличивать задержку; в приложении low-performance event переводит поток на bypass.
+- Модель Enhance встроена в APK (официальный SDK v1.0.0 читает только assets); отдельная загрузка/удаление модели Enhance средствами Model Manager невозможны без изменения/расширения SDK. Следующий возможный шаг — внешний model AAR или обновление SDK при появлении API файловой загрузки.
+- После fallback повторная попытка включения происходит только при переключении настройки (off/on) или перезапуске ассистента — автоматический retry на каждом чанке отключён, чтобы не перегружать телефон.
+
+### Следующий шаг
+
+- Этап 9: регрессия и релиз — поднять `versionCode` до 8 / `versionName` 0.7.0, проверить полный набор функций/сборку APK/`aapt`/permissions/SHA-256, обновить release notes/README; по возможности выполнить оставшиеся ручные POCO-проверки (акустика 20 фраз на сценарий on/off и 30-минутный soak) до релиза.

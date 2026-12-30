@@ -102,6 +102,7 @@ class DiagnosticsExporterTest {
         )
         assertEquals("HIGH", root.getJSONObject("feature_config").getString("wake_sensitivity"))
         assertEquals("test_mcp", root.getJSONObject("feature_config").getString("mcp_mode"))
+        assertEquals(false, root.getJSONObject("feature_config").getBoolean("volume_normalization_enabled"))
 
         val latency = root.getJSONObject("latency")
         val asr = latency.getJSONObject(DiagnosticMetrics.ASR)

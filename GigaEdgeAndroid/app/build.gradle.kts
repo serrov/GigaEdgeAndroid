@@ -32,7 +32,10 @@ val syncGigaEdgeRuntime = tasks.register("syncGigaEdgeRuntime") {
 
 android {
     namespace = "com.gigaedge.android"
-    compileSdk = 34
+    // GigaEdge Enhance SDK AAR (v1.0.0, official release) собран с compileSdk 35.
+    // targetSdk/minSdk не меняются автоматически: targetSdk 34, minSdk 31.
+    compileSdk = 35
+    buildToolsVersion = "36.0.0"
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
@@ -84,6 +87,17 @@ android {
         // App-maintained model overrides (core/config.stage6.yaml, function_calling/model/config.local_dialogue.yaml).
         assets.srcDirs(file("src/main/assets"), rootProject.file("model-overrides"))
     }
+
+    packaging {
+        // Приложение поддерживает только arm64-v8a; в AAR Enhance есть все 4 ABI.
+        jniLibs {
+            excludes += listOf(
+                "lib/armeabi-v7a/**",
+                "lib/x86/**",
+                "lib/x86_64/**"
+            )
+        }
+    }
 }
 
 tasks.named("preBuild").configure {
@@ -91,7 +105,12 @@ tasks.named("preBuild").configure {
 }
 
 dependencies {
-    // Этап 8: только Android framework (Activity/Service/Views) + JNI; без AndroidX, Compose и сети.
+    // Этап 8: официальный pinned release GigaEdge Enhance Android SDK v1.0.0
+    // (release zip SHA-256 4a47d621...; SDK AAR 4a16b94e..., model quality48 AAR 33819819...).
+    // AAR — локальные файлы; модель подключается отдельным model AAR.
+    implementation(files("libs/gigaedge-enhance-sdk-1.0.0-release.aar"))
+    implementation(files("libs/gigaedge-enhance-model-quality48-1.0.0-release.aar"))
+    // Только Android framework (Activity/Service/Views) + JNI; AndroidX/Compose и сети в app не добавляются.
     // JVM unit tests (pure Kotlin logic): JUnit4 + org.json for local parsing tests.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

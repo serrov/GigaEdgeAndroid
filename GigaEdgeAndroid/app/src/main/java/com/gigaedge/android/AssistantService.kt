@@ -30,6 +30,8 @@ import com.gigaedge.android.diagnostics.DiagnosticsRecorder
 import com.gigaedge.android.diagnostics.DiagnosticsSnapshot
 import com.gigaedge.android.dialogue.ConversationWindowController
 import com.gigaedge.android.dialogue.ReplyOutcome
+import com.gigaedge.android.enhance.EnhanceModelInfo
+import com.gigaedge.android.enhance.EnhanceState
 import com.gigaedge.android.history.CommandHistoryEntry
 import com.gigaedge.android.history.CommandHistoryRepository
 import com.gigaedge.android.history.CommandHistorySanitizer
@@ -85,6 +87,11 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         val micLevel: Int = 0,
         val replyOutcome: ReplyOutcome? = null,
         val continuationRemainingSeconds: Int? = null,
+        val replyOutputMode: ReplyOutputMode = ReplyOutputMode.VOICE,
+        val roomName: String? = null,
+        val noiseSuppressionEnabled: Boolean = false,
+        val volumeNormalizationEnabled: Boolean = false,
+        val enhanceState: EnhanceState? = null,
     )
 
     fun interface UiListener {
@@ -176,6 +183,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         if (historySettings.commandHistoryEnabled) {
             historyRepository.enforceRetentionAsync(historySettings.commandHistoryRetentionDays)
         }
+        snapshot = savedCompactSnapshot(Phase.IDLE)
         Log.i(TAG, "service created")
     }
 
@@ -259,6 +267,46 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     /** Диагностика spotter (JSON, без аудио); пустая строка, если движок не запущен. */
     fun wakeDiagnostics(): String = controller?.wakeDiagnostics().orEmpty()
 
+    /** Этап 8: текущее состояние Enhance для экрана настроек/диагностики (без аудио). */
+    fun currentEnhanceState(): EnhanceState {
+        controller?.let { return it.currentEnhanceState() }
+        return snapshot.enhanceState ?: EnhanceState(
+            requestedNoiseSuppression = snapshot.noiseSuppressionEnabled,
+            requestedNormalization = snapshot.volumeNormalizationEnabled,
+            modelStatus = EnhanceModelInfo.detect(this),
+        )
+    }
+
+    /** Живое применение переключателя шумоподавления (настройка уже сохранена в prefs). */
+    fun applyNoiseSuppressionSetting(enabled: Boolean) {
+        val active = activeSettings != null
+        activeSettings = activeSettings?.copy(noiseSuppressionEnabled = enabled)
+        controller?.setNoiseSuppressionEnabled(enabled)
+        Log.i(TAG, "Enhance setting applied: noise_suppression=$enabled (engine_active=$active)")
+        updateSnapshot { current ->
+            current.copy(
+                noiseSuppressionEnabled = enabled,
+                enhanceState = (current.enhanceState ?: currentEnhanceState())
+                    .copy(requestedNoiseSuppression = enabled),
+            )
+        }
+    }
+
+    /** Живое применение переключателя нормализации громкости Enhance. */
+    fun applyVolumeNormalizationSetting(enabled: Boolean) {
+        val active = activeSettings != null
+        activeSettings = activeSettings?.copy(volumeNormalizationEnabled = enabled)
+        controller?.setNormalizationEnabled(enabled)
+        Log.i(TAG, "Enhance setting applied: volume_normalization=$enabled (engine_active=$active)")
+        updateSnapshot { current ->
+            current.copy(
+                volumeNormalizationEnabled = enabled,
+                enhanceState = (current.enhanceState ?: currentEnhanceState())
+                    .copy(requestedNormalization = enabled),
+            )
+        }
+    }
+
     /** Снимок in-memory диагностики задержек/ошибок/событий (только пока живёт сервис). */
     fun diagnosticsSnapshot(): DiagnosticsSnapshot = diagnosticsRecorder.snapshot()
 
@@ -285,7 +333,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         pausedForFocus = false
         closeContinuationWindow(cancelSession = false)
         lastReplyOutcome = null
-        updateSnapshot { Snapshot(phase = Phase.LOADING) }
+        val loadingSnapshot = savedCompactSnapshot(Phase.LOADING)
+        updateSnapshot { loadingSnapshot }
         val foregroundOk = startForegroundWithNotification(
             buildNotification(getString(R.string.notif_text_loading))
         )
@@ -299,7 +348,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         engineExecutor.execute {
             teardownEngine()
             mainHandler.post {
-                updateSnapshot { Snapshot() }
+                val idleSnapshot = savedCompactSnapshot(Phase.IDLE)
+                updateSnapshot { idleSnapshot }
                 stopForegroundAndSelf()
                 Log.i(TAG, "service stopped")
             }
@@ -446,10 +496,25 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             TAG,
             "engine start: test_mcp=${if (testMcpOn) "on" else "off"}, " +
                 "home_assistant=${if (haEnabled) "on" else "off"}, " +
-                "reply_mode=${settings.replyOutputMode.name}"
+                "reply_mode=${settings.replyOutputMode.name}, " +
+                "noise_suppression=${settings.noiseSuppressionEnabled}, " +
+                "volume_normalization=${settings.volumeNormalizationEnabled}"
         )
+        updateSnapshot { current ->
+            current.copy(
+                replyOutputMode = settings.replyOutputMode,
+                roomName = settings.roomName,
+                noiseSuppressionEnabled = settings.noiseSuppressionEnabled,
+                volumeNormalizationEnabled = settings.volumeNormalizationEnabled,
+                enhanceState = EnhanceState(
+                    requestedNoiseSuppression = settings.noiseSuppressionEnabled,
+                    requestedNormalization = settings.volumeNormalizationEnabled,
+                    modelStatus = EnhanceModelInfo.detect(this@AssistantService),
+                ),
+            )
+        }
 
-        val runtime = NativeRuntimeController(this)
+        val runtime = NativeRuntimeController(applicationContext, this)
         val accepted = synchronized(engineLock) {
             if (stopping.get() || controller != null) {
                 false
@@ -464,7 +529,16 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             abandonAudioFocus()
             return
         }
-        runtime.start(ModelStorage.modelDir(this).absolutePath, testMcpUrl, haUrl, haToken, caInfoPath, settings.replyOutputMode)
+        runtime.start(
+            modelDir = ModelStorage.modelDir(this).absolutePath,
+            testMcpUrl = testMcpUrl,
+            haUrl = haUrl,
+            haToken = haToken,
+            caInfoPath = caInfoPath,
+            replyOutputMode = settings.replyOutputMode,
+            noiseSuppressionEnabled = settings.noiseSuppressionEnabled,
+            volumeNormalizationEnabled = settings.volumeNormalizationEnabled,
+        )
     }
 
     /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */
@@ -504,7 +578,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         lastReplyOutcome = null
         Log.e(TAG, "engine failure: $message")
         val apply = Runnable {
-            updateSnapshot { Snapshot(phase = Phase.ERROR, error = message) }
+            val errorSnapshot = savedCompactSnapshot(Phase.ERROR, message)
+            updateSnapshot { errorSnapshot }
             updateNotification(getString(R.string.notif_text_error, message))
         }
         if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
@@ -709,6 +784,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onEngineReady() {
         Log.i(TAG, "engine ready: continuous listening active")
+        val settings = activeSettings
         updateSnapshot {
             it.copy(
                 phase = Phase.RUNNING,
@@ -716,7 +792,12 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 wakeDetected = false,
                 ttsPhase = TtsPhase.IDLE,
                 replyOutcome = null,
-                continuationRemainingSeconds = null
+                continuationRemainingSeconds = null,
+                replyOutputMode = settings?.replyOutputMode ?: it.replyOutputMode,
+                roomName = settings?.roomName ?: it.roomName,
+                noiseSuppressionEnabled = settings?.noiseSuppressionEnabled ?: it.noiseSuppressionEnabled,
+                volumeNormalizationEnabled = settings?.volumeNormalizationEnabled
+                    ?: it.volumeNormalizationEnabled,
             )
         }
         lastReplyOutcome = null
@@ -745,7 +826,16 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 phase = Phase.IDLE,
                 ttsPhase = TtsPhase.IDLE,
                 wakeDetected = false,
-                continuationRemainingSeconds = null
+                continuationRemainingSeconds = null,
+                enhanceState = it.enhanceState?.copy(
+                    active = false,
+                    modelStatus = EnhanceModelInfo.detect(this@AssistantService),
+                    fallbackActive = false,
+                    fallbackReason = null,
+                    fallbackDetail = null,
+                    processingMeanMs = null,
+                    warmupRemainingChunks = 0,
+                ),
             )
         }
         updateNotification(getString(R.string.notif_text_loading))
@@ -1128,6 +1218,80 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onMicLevel(percent: Int) {
         updateSnapshot { it.copy(micLevel = percent) }
+    }
+
+    override fun onEnhanceStateChanged(state: EnhanceState) {
+        val previous = snapshot.enhanceState
+        if (state.telemetrySequence > (previous?.telemetrySequence ?: 0L)) {
+            val meanMs = state.processingMeanMs
+            if (meanMs != null) {
+                diagnosticsRecorder.recordLatency(
+                    DiagnosticMetrics.NOISE_PROCESSING,
+                    meanMs,
+                    "enhance",
+                    mapOf(
+                        "model" to state.modelName,
+                        "noise" to state.requestedNoiseSuppression.toString(),
+                        "normalization" to state.requestedNormalization.toString(),
+                    ),
+                )
+            }
+        }
+        if (state.lowPerformanceCount > (previous?.lowPerformanceCount ?: 0)) {
+            diagnosticsRecorder.recordError("enhance_low_performance", "enhance")
+            Log.w(
+                TAG,
+                "Enhance low performance: count=${state.lowPerformanceCount} " +
+                    "latency_s=${state.lastLowPerformanceLatencySeconds} " +
+                    "mean_ms=${state.lastLowPerformanceMeanProcessingMs}"
+            )
+        }
+        if (state.fallbackActive && previous?.fallbackActive != true) {
+            diagnosticsRecorder.recordError("enhance_fallback", "enhance")
+            Log.w(
+                TAG,
+                "Enhance fallback to bypass: reason=${state.fallbackReason?.wire} " +
+                    "detail=${state.fallbackDetail.orEmpty()}"
+            )
+        }
+        if (state.active != previous?.active ||
+            state.fallbackActive != previous?.fallbackActive ||
+            state.modelStatus != previous?.modelStatus ||
+            state.requestedNoiseSuppression != previous?.requestedNoiseSuppression ||
+            state.requestedNormalization != previous?.requestedNormalization
+        ) {
+            Log.i(
+                TAG,
+                "Enhance state: active=${state.active} noise=${state.requestedNoiseSuppression} " +
+                    "normalization=${state.requestedNormalization} model=${state.modelName} " +
+                    "status=${state.modelStatus} fallback=${state.fallbackReason?.wire ?: "none"} " +
+                    "low_perf=${state.lowPerformanceCount}"
+            )
+        }
+        updateSnapshot {
+            it.copy(
+                enhanceState = state,
+                noiseSuppressionEnabled = state.requestedNoiseSuppression,
+                volumeNormalizationEnabled = state.requestedNormalization,
+            )
+        }
+    }
+
+    private fun savedCompactSnapshot(phase: Phase, error: String? = null): Snapshot {
+        val settings = AssistantSettingsRepository.load(this)
+        return Snapshot(
+            phase = phase,
+            error = error,
+            replyOutputMode = settings.replyOutputMode,
+            roomName = settings.roomName,
+            noiseSuppressionEnabled = settings.noiseSuppressionEnabled,
+            volumeNormalizationEnabled = settings.volumeNormalizationEnabled,
+            enhanceState = EnhanceState(
+                requestedNoiseSuppression = settings.noiseSuppressionEnabled,
+                requestedNormalization = settings.volumeNormalizationEnabled,
+                modelStatus = EnhanceModelInfo.detect(this),
+            ),
+        )
     }
 
     private fun updateSnapshot(transform: (Snapshot) -> Snapshot) {

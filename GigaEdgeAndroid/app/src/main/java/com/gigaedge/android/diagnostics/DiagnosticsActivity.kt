@@ -18,6 +18,7 @@ import android.widget.Button
 import android.widget.TextView
 import com.gigaedge.android.AssistantService
 import com.gigaedge.android.R
+import com.gigaedge.android.enhance.EnhanceTexts
 import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
 import com.gigaedge.android.settings.ReplyOutputMode
@@ -298,13 +299,28 @@ class DiagnosticsActivity : Activity(), AssistantService.UiListener {
             getString(R.string.diagnostics_input_audio_format),
         )
         lines += getString(R.string.diagnostics_line_output_mode, mode.name)
-        lines += getString(
-            R.string.diagnostics_line_noise,
-            getString(
-                if (settings.noiseSuppressionEnabled) R.string.diagnostics_noise_on
-                else R.string.diagnostics_noise_off
-            ),
-        )
+        val enhance = service?.currentEnhanceState() ?: snapshot?.enhanceState
+        val noiseText = when {
+            enhance == null || !enhance.requestedActive -> getString(R.string.diagnostics_noise_off)
+            enhance.fallbackActive -> getString(
+                R.string.diagnostics_noise_bypass,
+                EnhanceTexts.fallbackReason(this, enhance),
+            )
+            enhance.active && enhance.requestedNoiseSuppression -> getString(R.string.diagnostics_noise_active)
+            enhance.requestedNoiseSuppression -> getString(R.string.diagnostics_noise_on)
+            else -> getString(R.string.diagnostics_noise_normalization_only)
+        }
+        lines += getString(R.string.diagnostics_line_noise, noiseText)
+        if (enhance != null && enhance.requestedActive) {
+            val meanText = enhance.processingMeanMs?.let {
+                String.format(Locale.US, "%.2f", it)
+            } ?: na
+            lines += getString(
+                R.string.diagnostics_line_enhance_telemetry,
+                meanText,
+                enhance.lowPerformanceCount,
+            )
+        }
         val windowSeconds = String.format(Locale.US, "%.1f", summary.windowSeconds ?: 0.0)
         lines += getString(
             R.string.diagnostics_line_history,

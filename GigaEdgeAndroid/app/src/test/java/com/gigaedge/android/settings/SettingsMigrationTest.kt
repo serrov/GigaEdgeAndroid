@@ -18,6 +18,7 @@ class SettingsMigrationTest {
         assertEquals(false, defaults.commandHistoryEnabled)
         assertEquals(7, defaults.commandHistoryRetentionDays)
         assertEquals(false, defaults.noiseSuppressionEnabled)
+        assertEquals(false, defaults.volumeNormalizationEnabled)
         assertNull(defaults.roomId)
         assertNull(defaults.roomName)
         assertNull(defaults.wakeThresholdOverride)
@@ -37,6 +38,7 @@ class SettingsMigrationTest {
             commandHistoryEnabled = true,
             commandHistoryRetentionDays = 30,
             noiseSuppressionEnabled = true,
+            volumeNormalizationEnabled = true,
         )
         val decoded = SettingsMigration.decode(SettingsMigration.encode(original))
         assertEquals(original, decoded)
@@ -55,6 +57,7 @@ class SettingsMigrationTest {
                 SettingsMigration.KEY_CONVERSATION_WINDOW_SECONDS to "99",
                 SettingsMigration.KEY_COMMAND_HISTORY_RETENTION_DAYS to "0",
                 SettingsMigration.KEY_CONVERSATION_CONTINUATION_ENABLED to "maybe",
+                SettingsMigration.KEY_VOLUME_NORMALIZATION_ENABLED to "sometimes",
             )
         ) { key -> invalidKeys.add(key) }
 
@@ -68,6 +71,8 @@ class SettingsMigrationTest {
         assertTrue(invalidKeys.contains(SettingsMigration.KEY_REPLY_OUTPUT_MODE))
         assertTrue(invalidKeys.contains(SettingsMigration.KEY_CONVERSATION_WINDOW_SECONDS))
         assertTrue(invalidKeys.contains(SettingsMigration.KEY_WAKE_THRESHOLD_OVERRIDE))
+        assertTrue(invalidKeys.contains(SettingsMigration.KEY_VOLUME_NORMALIZATION_ENABLED))
+        assertEquals(false, decoded.volumeNormalizationEnabled)
         assertTrue(invalidKeys.none { it.contains("=") || it.contains("LOUD") })
     }
 
