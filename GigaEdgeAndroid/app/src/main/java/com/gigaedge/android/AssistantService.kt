@@ -20,6 +20,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import com.gigaedge.android.audio.BeepPlayer
+import com.gigaedge.android.audio.ReplyOutputController
+import com.gigaedge.android.dialogue.ReplyOutcome
 import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
 import com.gigaedge.android.settings.AssistantSettingsRepository
 import java.io.File
@@ -59,6 +62,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         val ttsPhase: TtsPhase = TtsPhase.IDLE,
         val ttsRate: Int = 0,
         val micLevel: Int = 0,
+        val replyOutcome: ReplyOutcome? = null,
     )
 
     fun interface UiListener {
@@ -77,6 +81,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     private val engineExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "GigaEdgeAssistantService").apply { isDaemon = true }
     }
+    private val beepPlayer = BeepPlayer()
+    private val replyOutputController = ReplyOutputController(beepPlayer)
 
     @Volatile
     private var controller: NativeRuntimeController? = null
@@ -136,6 +142,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
         }
         releaseWakeLock()
         abandonAudioFocus()
+        replyOutputController.close()
         engineExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -262,8 +269,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             }
             caInfoPath = caPath
         }
+        val settings = AssistantSettingsRepository.load(this)
         if (testMcpOn || haEnabled) {
-            val settings = AssistantSettingsRepository.load(this)
             try {
                 RuntimeConfigOverrides.ensureMcpRoomConfig(File(modelDir()), settings.roomName)
                 Log.i(
@@ -283,10 +290,12 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 return
             }
         }
+        replyOutputController.setMode(settings.replyOutputMode)
         Log.i(
             TAG,
             "engine start: test_mcp=${if (testMcpOn) "on" else "off"}, " +
-                "home_assistant=${if (haEnabled) "on" else "off"}"
+                "home_assistant=${if (haEnabled) "on" else "off"}, " +
+                "reply_mode=${settings.replyOutputMode.name}"
         )
 
         val runtime = NativeRuntimeController(this)
@@ -304,7 +313,7 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
             abandonAudioFocus()
             return
         }
-        runtime.start(modelDir(), testMcpUrl, haUrl, haToken, caInfoPath)
+        runtime.start(modelDir(), testMcpUrl, haUrl, haToken, caInfoPath, settings.replyOutputMode)
     }
 
     /** Освобождает native runtime, микрофон, динамик, WakeLock и аудио-фокус. */
@@ -547,7 +556,8 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 phase = Phase.RUNNING,
                 error = null,
                 wakeDetected = false,
-                ttsPhase = TtsPhase.IDLE
+                ttsPhase = TtsPhase.IDLE,
+                replyOutcome = null
             )
         }
         updateNotification(getString(R.string.notif_text_listening))
@@ -573,6 +583,14 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
 
     override fun onReply(text: String) {
         updateSnapshot { it.copy(reply = text) }
+    }
+
+    override fun onReplyOutcome(outcome: ReplyOutcome) {
+        updateSnapshot { it.copy(replyOutcome = outcome) }
+        val activeController = controller
+        replyOutputController.onReplyOutcome(outcome) { durationMs ->
+            activeController?.suppressInputFor(durationMs)
+        }
     }
 
     override fun onTtsStarted(sampleRate: Int) {

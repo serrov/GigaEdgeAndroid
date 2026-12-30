@@ -156,6 +156,16 @@
     <string name="assistant_settings_title">Настройки ассистента</string>
     <string name="assistant_settings_subtitle">Единые настройки Giga Edge. Секреты Home Assistant остаются на отдельном экране Home Assistant.</string>
     <string name="settings_back">Назад</string>
+    <string name="settings_reply_title">Режим ответа</string>
+    <string name="settings_reply_note">Голосовой ответ озвучивает ответ через TTS. Сигналы заменяют речь короткими тонами. Без звука — только текст в интерфейсе.</string>
+    <string name="settings_reply_voice">Голосовой ответ</string>
+    <string name="settings_reply_beep">Сигналы</string>
+    <string name="settings_reply_silent">Без звука</string>
+    <string name="settings_reply_beep_legend">Сигналы: успех — один короткий тон; ошибка — два низких нисходящих тона; уточнение — два восходящих тона.</string>
+    <string name="settings_reply_saved">Режим ответа сохранён.</string>
+    <string name="settings_reply_saved_restart">Режим ответа сохранён. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
+    <string name="settings_reply_saved_offline">Режим ответа сохранён и будет применён при следующем запуске ассистента.</string>
+    <string name="settings_reply_error_save">Не удалось сохранить режим ответа: %1$s</string>
     <string name="settings_room_title">Комната телефона</string>
     <string name="settings_room_note">Комната из каталога подключённого MCP используется как current_room для команд без указания помещения. Явно названная в фразе комната имеет приоритет.</string>
     <string name="settings_room_none">Не задавать комнату</string>

@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.gigaedge.android.dialogue.ReplyOutcome
+import com.gigaedge.android.settings.ReplyOutputMode
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -44,6 +46,7 @@ class NativeRuntimeController(private val listener: Listener) {
         fun onWakeWord()
         fun onTranscript(text: String)
         fun onReply(text: String)
+        fun onReplyOutcome(outcome: ReplyOutcome)
         fun onTtsStarted(sampleRate: Int)
         fun onTtsStopped()
         fun onMicLevel(percent: Int)
@@ -93,7 +96,8 @@ class NativeRuntimeController(private val listener: Listener) {
         testMcpUrl: String = "",
         haUrl: String = "",
         haToken: String = "",
-        caInfoPath: String = ""
+        caInfoPath: String = "",
+        replyOutputMode: ReplyOutputMode = ReplyOutputMode.VOICE
     ) {
         synchronized(lock) {
             if (state != State.IDLE) return
@@ -111,8 +115,12 @@ class NativeRuntimeController(private val listener: Listener) {
                 else -> "engine start: local dialogue, no MCP, no network"
             }
         )
+        Log.i(TAG, "engine start: reply_mode=${replyOutputMode.name}")
 
-        Thread({ loadAndRun(modelDir, testMcpUrl, haUrl, haToken, caInfoPath) }, "GigaEdgeEngineLoad").apply {
+        Thread(
+            { loadAndRun(modelDir, testMcpUrl, haUrl, haToken, caInfoPath, replyOutputMode) },
+            "GigaEdgeEngineLoad"
+        ).apply {
             isDaemon = true
             start()
         }
@@ -185,10 +193,11 @@ class NativeRuntimeController(private val listener: Listener) {
         testMcpUrl: String,
         haUrl: String,
         haToken: String,
-        caInfoPath: String
+        caInfoPath: String,
+        replyOutputMode: ReplyOutputMode
     ) {
         val createdHandle = try {
-            NativeEngine.nativeCreate(modelDir, testMcpUrl, haUrl, haToken, caInfoPath)
+            NativeEngine.nativeCreate(modelDir, testMcpUrl, haUrl, haToken, caInfoPath, replyOutputMode.name)
         } catch (error: Throwable) {
             // Не логируем аргументы/стек с токеном: только класс ошибки.
             Log.e(TAG, "nativeCreate threw: ${error.javaClass.simpleName}")
@@ -248,9 +257,13 @@ class NativeRuntimeController(private val listener: Listener) {
             isDaemon = true
             start()
         }
-        ttsThread = Thread({ ttsLoop(createdHandle) }, "GigaEdgeTts").apply {
-            isDaemon = true
-            start()
+        if (replyOutputMode == ReplyOutputMode.VOICE) {
+            ttsThread = Thread({ ttsLoop(createdHandle) }, "GigaEdgeTts").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            ttsThread = null
         }
         micThread = Thread({ micLoop(createdHandle) }, "GigaEdgeMic").apply {
             isDaemon = true
@@ -310,13 +323,13 @@ class NativeRuntimeController(private val listener: Listener) {
                     if (SystemClock.elapsedRealtime() < suppressMicUntilMs) {
                         if (!micMutedLogged) {
                             micMutedLogged = true
-                            Log.i(TAG, "mic input muted during TTS playback")
+                            Log.i(TAG, "mic input muted during reply playback")
                         }
                         NativeEngine.nativePushAudio(engineHandle, silence, silence.size)
                     } else {
                         if (micMutedLogged) {
                             micMutedLogged = false
-                            Log.i(TAG, "mic input restored after TTS playback")
+                            Log.i(TAG, "mic input restored after reply playback")
                         }
                         NativeEngine.nativePushAudio(engineHandle, chunk, chunk.size)
                     }
@@ -433,6 +446,7 @@ class NativeRuntimeController(private val listener: Listener) {
                     "wake" -> listener.onWakeWord()
                     "query" -> listener.onTranscript(text)
                     "reply" -> listener.onReply(text)
+                    "outcome" -> listener.onReplyOutcome(parseOutcome(text))
                     "error" -> listener.onEngineError(text)
                     else -> Unit
                 }
@@ -444,6 +458,18 @@ class NativeRuntimeController(private val listener: Listener) {
         running = false
         post { listener.onEngineError(message) }
     }
+
+    /** Глушит микрофон на время дополнительного звукового вывода (например, BEEP-сигнала). */
+    fun suppressInputFor(durationMs: Long) {
+        if (durationMs <= 0L) return
+        suppressMicUntilMs = maxOf(
+            suppressMicUntilMs,
+            SystemClock.elapsedRealtime() + durationMs
+        )
+    }
+
+    private fun parseOutcome(text: String): ReplyOutcome =
+        runCatching { ReplyOutcome.valueOf(text) }.getOrDefault(ReplyOutcome.UNKNOWN)
 
     private fun openAudioRecord(): AudioRecord? {
         val minBuffer = AudioRecord.getMinBufferSize(

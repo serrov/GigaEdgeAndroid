@@ -529,6 +529,33 @@ private:
   Hooks hooks_;
 };
 
+std::string SessionOutcome(const AssistantSessionEvent& event, bool tool_error) {
+  if (event.listen_again) {
+    return "CLARIFICATION";
+  }
+  const bool no_reply = event.text.empty() &&
+    (event.reason == "reset" || event.reason == "dropped" ||
+     event.reason == "cancelled" || event.reason == "no query");
+  if (no_reply) {
+    return {};
+  }
+  if (tool_error) {
+    return "ERROR";
+  }
+  if (event.source == AssistantSessionEvent::Source::FALLBACK_TEXT ||
+      event.source == AssistantSessionEvent::Source::FALLBACK_RULES) {
+    return "ERROR";
+  }
+  if (!event.reason.empty()) {
+    return "ERROR";
+  }
+  if (event.source == AssistantSessionEvent::Source::ASSISTANT ||
+      event.source == AssistantSessionEvent::Source::RULES) {
+    return "SUCCESS";
+  }
+  return "UNKNOWN";
+}
+
 class Engine {
 public:
   Engine() = default;
@@ -541,14 +568,22 @@ public:
   // Modes: ha_url non-empty -> Stage 10 Home Assistant MCP (Bearer token required);
   //        test_mcp_url non-empty -> Stage 9 test MCP (no token);
   //        both empty -> Stage 7/8 local no-tools dialogue (no network).
+  // reply_output_mode: VOICE keeps the tts part/feature; BEEP and SILENT skip tts,
+  //        so the core default tts_stub supplies reply_played/speech_synthesized without TTS inference.
   void Create(
     const std::string& model_dir,
     const std::string& test_mcp_url,
     const std::string& ha_url,
     const std::string& ha_token,
-    const std::string& ca_info_path
+    const std::string& ca_info_path,
+    const std::string& reply_output_mode
   ) {
     EnsureNodesRegistered();
+    if (!reply_output_mode.empty() && reply_output_mode != "VOICE" &&
+        reply_output_mode != "BEEP" && reply_output_mode != "SILENT") {
+      throw std::runtime_error("unknown reply output mode: " + reply_output_mode);
+    }
+    const bool tts_mode = reply_output_mode.empty() || reply_output_mode == "VOICE";
 
     if (!ha_url.empty() && !test_mcp_url.empty()) {
       throw std::runtime_error("Test MCP and Home Assistant cannot be enabled at the same time");
@@ -613,9 +648,14 @@ public:
     bool has_tts = false;
     bool has_function_calling = false;
     for (const char* part_id : part_ids) {
+      const std::string part_name(part_id);
+      if (part_name == "tts" && !tts_mode) {
+        LOGI("part tts skipped (reply output mode %s)", reply_output_mode.c_str());
+        continue;
+      }
       const auto part_dir = root / part_id;
       if (!std::filesystem::is_directory(part_dir)) {
-        if (std::string(part_id) == "function_calling") {
+        if (part_name == "function_calling") {
           throw std::runtime_error(
             "function_calling part is missing in the model directory: push GigaEdge-LLM function_calling/* "
             "(ai-sage/GigaEdge-LLM) to files/model/function_calling"
@@ -624,7 +664,7 @@ public:
         LOGI("part %s is missing and is skipped", part_id);
         continue;
       }
-      if (std::string(part_id) == "tts") {
+      if (part_name == "tts") {
         has_tts = true;
       }
       RuntimePart part = ReadPartMeta(part_dir, part_id);
@@ -706,17 +746,24 @@ public:
       {}, "assistant_session", [this](const AssistantSessionEvents& events, const std::any&) {
         for (const auto& event : events) {
           if (event.kind == AssistantSessionEvent::Kind::STARTED) {
+            tool_error_in_turn_.store(false);
             LOGI("session started: activation=%s", event.manual ? "manual" : "word");
             PushEvent("wake", event.manual ? "manual" : "word");
           } else {
             // Reply text stays in the UI; the log records only its origin and size.
             LOGI(
-              "session reply: source=%s reason='%s' text_bytes=%zu",
+              "session reply: source=%s reason='%s' text_bytes=%zu listen_again=%d",
               SessionSourceName(event.source),
               event.reason.c_str(),
-              event.text.size()
+              event.text.size(),
+              event.listen_again ? 1 : 0
             );
             PushEvent("reply", event.text);
+            const std::string outcome = SessionOutcome(event, tool_error_in_turn_.load());
+            if (!outcome.empty()) {
+              LOGI("session outcome: %s", outcome.c_str());
+              PushEvent("outcome", outcome);
+            }
           }
         }
       }
@@ -850,6 +897,9 @@ public:
 
   void OnMcpSuccess(const std::string& method, const Json::Value& params, const Json::Value& value) {
     std::lock_guard<std::mutex> lock(info_mutex_);
+    if (method == "tools/call" && value.get("isError", false).asBool()) {
+      tool_error_in_turn_.store(true);
+    }
     if (method == "initialize") {
       info_.server_name = value["serverInfo"].get("name", "?").asString();
       info_.server_version = value["serverInfo"].get("version", "?").asString();
@@ -886,6 +936,11 @@ public:
   }
 
   void OnMcpError(const std::string& method, const mcp::Error& error) {
+    // A transport/protocol error of tools/call is a structured tool failure for the current turn.
+    if (method == "tools/call") {
+      tool_error_in_turn_.store(true);
+      return;
+    }
     // Only the handshake steps that make the server unusable are connection errors. A failed
     // resources/list, resources/templates/list or resources/read is non-fatal for the MCP service
     // (templates in particular may be unsupported by the server).
@@ -1073,6 +1128,7 @@ private:
 
   std::atomic<bool> running_{false};
   std::atomic<int> last_tts_sample_rate_{24000};
+  std::atomic<bool> tool_error_in_turn_{false};
 
   std::mutex push_mutex_;
   int32_t chunk_id_ = 0;
@@ -1138,7 +1194,8 @@ Java_com_gigaedge_android_NativeEngine_nativeCreate(
   jstring test_mcp_url,
   jstring ha_url,
   jstring ha_token,
-  jstring ca_info_path
+  jstring ca_info_path,
+  jstring reply_output_mode
 ) {
   if (model_dir == nullptr) {
     SetLastError("model directory is not set");
@@ -1156,10 +1213,13 @@ Java_com_gigaedge_android_NativeEngine_nativeCreate(
   const std::string ha_url_value = JStringToUtf8(env, ha_url);
   const std::string ha_token_value = JStringToUtf8(env, ha_token);
   const std::string ca_info_value = JStringToUtf8(env, ca_info_path);
+  const std::string reply_output_mode_value = JStringToUtf8(env, reply_output_mode);
 
   auto engine = std::make_unique<Engine>();
   try {
-    engine->Create(path, test_mcp_url_value, ha_url_value, ha_token_value, ca_info_value);
+    engine->Create(
+      path, test_mcp_url_value, ha_url_value, ha_token_value, ca_info_value, reply_output_mode_value
+    );
   } catch (const std::exception& error) {
     LOGE("model setup failed: %s", error.what());
     SetLastError(error.what());

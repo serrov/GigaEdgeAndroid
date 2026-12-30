@@ -713,3 +713,54 @@
 - **Не проверено на POCO:** голосовые фразы (включая приоритет явно названной комнаты над `current_room`), Home Assistant MCP (пользователь вводит токен сам), сценарий исчезновения комнаты из каталога.
 - **Очистка тестового состояния:** `assistant_prefs` и `test_mcp_prefs` удалены через `run-as` (тестовые настройки не остаются у пользователя); приложение остановлено, `virtual_house` остановлен; модели и APK сохранены на телефоне. Пользователь вводит HA-токен самостоятельно.
 - **Артефакты:** `logs/stage-01/test.log`, `gradle-test-build.log`, `gradle-build.log`, `settings-ui-catalog.xml`, `spinner-options.xml`, `settings-ui-after-save.xml`, `settings-ui-offline.xml`, `main-ui-initial.xml`, `test_mcp_prefs.xml`, `test_mcp_prefs_off.xml`.
+## Этап 2 (0.7.0) — Режимы VOICE / BEEP / SILENT и ReplyOutcome
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `cfc1c81`
+- **Статус:** код, unit-тесты и сборка готовы; на POCO проверены выбор режима и состав feature/part при запуске движка. Акустические проверки (реальные голосовые циклы, слышимость сигналов, clarification follow-up в BEEP/SILENT) требуют ручного голосового теста.
+
+### Изменения
+
+- `dialogue/ReplyOutcome.kt`: `SUCCESS`, `ERROR`, `CLARIFICATION`, `UNKNOWN`.
+- `audio/BeepPattern.kt`: централизованные паттерны (все ≤200 мс, чтобы совпадать с `tail_ms=200` у `tts_stub`):
+  - SUCCESS — один тон 880 Гц / 100 мс;
+  - ERROR — два низких нисходящих тона 440→330 Гц (60+30+60 мс);
+  - CLARIFICATION — два восходящих тона 660→880 Гц (60+25+60 мс);
+  - UNKNOWN — без сигнала.
+- `audio/BeepPlayer.kt`: фоновый проигрыватель тонов через `AudioTrack` (16 кГц mono PCM16, `USAGE_ASSISTANCE_SONIFICATION`, fade 5 мс, безопасный `close()`), независимый от TTS-потока.
+- `audio/ReplyOutputController.kt`: маршрутизация по `ReplyOutputMode` — VOICE ничего не меняет (TTS-путь), BEEP проигрывает сигнал и просит заглушить микрофон на `длительность + 50 мс`, SILENT не издаёт звук; интерфейс `BeepSink` для unit-тестов.
+- `NativeEngine.kt` / `NativeRuntimeController.kt`: в `nativeCreate` передан `replyOutputMode`; добавлено событие `outcome` (JNI `nativePollEvent`); TTS-поток запускается только в VOICE; добавлен `suppressInputFor(ms)`; лог `engine start: reply_mode=...`.
+- `AssistantService.kt`: загружает `AssistantSettings.replyOutputMode` перед стартом, передаёт режим в native, применяет `ReplyOutputController` по событию `outcome`, обновляет `Snapshot.replyOutcome`, закрывает `BeepPlayer` при уничтожении сервиса.
+- `native_engine.cpp`:
+  - `Engine::Create(..., reply_output_mode)`: VOICE оставляет `tts` part/feature; BEEP/SILENT пропускают `tts` part и feature (`part tts skipped (reply output mode ...)`), поэтому core использует штатный `offline_assistant.tts_stub` (`tts=0`), `speech_synthesized`/`reply_played` продолжают формироваться без TTS-инференса;
+  - `SessionOutcome`: `AssistantSessionEvent.listen_again` → `CLARIFICATION`; `tool_error_in_turn_` (MCP `tools/call` с `isError=true` или transport error) → `ERROR`; `FALLBACK_TEXT`/`FALLBACK_RULES` или непустой `reason` → `ERROR`; `ASSISTANT`/`RULES` без ошибки → `SUCCESS`; `reset`/`dropped`/`cancelled`/`no query` без текста не дают outcome; иначе `UNKNOWN`;
+  - в лог добавлено `listen_again=%d` и `session outcome: ...` (без текста ответа);
+  - `ReplyOutcome` не определяется по тексту ответа.
+- `SettingsActivity.kt` + `activity_settings.xml` + `strings.xml`: секция «Режим ответа» (Голосовой ответ / Сигналы / Без звука), легенда сигналов, сохранение в `assistant_prefs`; при активном движке показывается уведомление о необходимости перезапуска.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **26**, 0 failures/errors:
+  - `BeepPatternsTest` — 5 (структура/длительность/направление тонов, UNKNOWN без сигнала);
+  - `ReplyOutputControllerTest` — 4 (VOICE/SILENT без сигнала, BEEP + mute с grace, UNKNOWN, close);
+  - ранее 17 тестов Этапа 1 без регрессий.
+- APK: `app/build/outputs/apk/debug/app-debug.apk`, 51 885 899 байт, SHA-256 `D29098242AE24CEBE84551DE72143A5FBB289961C6D028231E7B81756AD1031C`.
+- Логи: `logs/stage-02/gradle-test-build.log`, `logcat-voice.log`, `logcat-beep.log`, `logcat-silent.log`.
+
+### POCO — результаты проверки Этапа 2
+
+- `adb install -r app-debug.apk` → `Success`, модели сохранены (604 МиБ).
+- `SettingsActivity`: выбор BEEP и SILENT через RadioButton сохраняется в `assistant_prefs` (`reply_output_mode` = `BEEP` / `SILENT`).
+- **VOICE:** `engine start: ... reply_mode=VOICE`; `part tts registered`; `model is ready: ... tts=1`; TTS-поток запускается — путь 0.6.1 сохранён (сам голосовой цикл не воспроизводился).
+- **BEEP:** `reply_mode=BEEP`; `part tts skipped (reply output mode BEEP)`; `model is ready: ... tts=0`; TTS-поток не запускается.
+- **SILENT:** `reply_mode=SILENT`; `part tts skipped (reply output mode SILENT)`; `model is ready: ... tts=0`; TTS-поток не запускается.
+- На старте движка событие сброса `session reply: source=NONE reason='reset' ... listen_again=0` не породило `session outcome` — ложного сигнала на служебный reset нет.
+- **Не проверено на POCO (требуется ручной голосовой тест):** реальные 10 циклов VOICE/BEEP/SILENT, слышимость трёх разных сигналов BEEP, отсутствие ложной активации от beep, clarification follow-up в BEEP/SILENT (граф использует tts_stub), ERROR при ошибке MCP/LLM. Для голосового ввода нужен реальный пользователь или отдельный тестовый ввод фразы.
+- Тестовые prefs после проверки удалены; приложение остановлено; модели на месте.
+
+### Ограничения
+
+- В BEEP/SILENT `tts_stub` формирует `reply_played` через `tail_ms=200`; поэтому все сигналы уложены в ≤200 мс, а mute микрофона — на длительность сигнала + 50 мс. При изменении паттернов это ограничение нужно перепроверять.
+- Ошибка MCP-инструмента определяется по структурированному `tools/call` `isError=true` или transport error; сырой payload в логи/историю не сохраняется.

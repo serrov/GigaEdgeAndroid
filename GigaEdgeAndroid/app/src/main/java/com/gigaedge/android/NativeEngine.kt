@@ -20,16 +20,19 @@ internal object NativeEngine {
      * подключение по Streamable HTTP с заголовком Authorization: Bearer <token>;
      * [caInfoPath] — путь к PEM CA bundle для HTTPS. Test MCP и Home Assistant
      * одновременно включать нельзя (проверяется и здесь, и в Kotlin).
+     * [replyOutputMode] — VOICE (TTS feature), BEEP или SILENT (TTS feature отключён,
+     * используется штатный tts_stub графа).
      */
     external fun nativeCreate(
         modelDir: String,
         testMcpUrl: String,
         haUrl: String,
         haToken: String,
-        caInfoPath: String
+        caInfoPath: String,
+        replyOutputMode: String
     ): Long
 
-    /** Техническая сводка интеграции (JSON: mode, endpoint, connected, server, tools, entities, error). Без токена. */
+    /** Техническая сводка интеграции (JSON: mode, endpoint, connected, server, tools, entities, areas, error). Без токена. */
     external fun nativeIntegrationInfo(handle: Long): String
 
     external fun nativeLastError(): String
@@ -43,7 +46,7 @@ internal object NativeEngine {
     /** PCM16 16 кГц, моно; длина обычно 800 сэмплов (50 мс). */
     external fun nativePushAudio(handle: Long, pcm: ShortArray, length: Int)
 
-    /** [kind, text] или null, если событий нет. */
+    /** [kind, text] или null, если событий нет; kind="outcome" несёт SUCCESS/ERROR/CLARIFICATION/UNKNOWN. */
     external fun nativePollEvent(handle: Long): Array<String>?
 
     /** PCM16 моно; null, если за timeoutMs аудио не появилось. */

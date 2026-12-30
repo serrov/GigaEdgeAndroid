@@ -11,6 +11,8 @@ import android.util.Log
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.Spinner
 import android.widget.TextView
 import com.gigaedge.android.AssistantService
@@ -33,11 +35,17 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var roomRefreshButton: Button
     private lateinit var roomSaveButton: Button
     private lateinit var roomActionStatusText: TextView
+    private lateinit var replyModeGroup: RadioGroup
+    private lateinit var replyVoiceRadio: RadioButton
+    private lateinit var replyBeepRadio: RadioButton
+    private lateinit var replySilentRadio: RadioButton
+    private lateinit var replyActionStatusText: TextView
     private lateinit var backButton: Button
 
     private var assistantService: AssistantService? = null
     private var serviceBound = false
     private var lastPhase: AssistantService.Phase? = null
+    private var loadingReplyMode = false
 
     private var savedSettings: AssistantSettings = AssistantSettings()
     private var roomOptions: List<RoomOption> = emptyList()
@@ -74,10 +82,19 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         roomRefreshButton = findViewById(R.id.roomRefreshButton)
         roomSaveButton = findViewById(R.id.roomSaveButton)
         roomActionStatusText = findViewById(R.id.roomActionStatusText)
+        replyModeGroup = findViewById(R.id.replyModeGroup)
+        replyVoiceRadio = findViewById(R.id.replyVoiceRadio)
+        replyBeepRadio = findViewById(R.id.replyBeepRadio)
+        replySilentRadio = findViewById(R.id.replySilentRadio)
+        replyActionStatusText = findViewById(R.id.replyActionStatusText)
         backButton = findViewById(R.id.settingsBackButton)
 
         savedSettings = AssistantSettingsRepository.load(this)
         refreshRoomCatalog()
+        renderReplyMode()
+        replyModeGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (!loadingReplyMode) saveReplyMode(checkedId)
+        }
 
         roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
         roomSaveButton.setOnClickListener { saveRoomSelection() }
@@ -216,12 +233,8 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
             } else {
                 ""
             }
-            val phase = assistantService?.currentSnapshot()?.phase
-            val engineActive = phase == AssistantService.Phase.LOADING ||
-                phase == AssistantService.Phase.RUNNING ||
-                phase == AssistantService.Phase.PAUSED
             roomActionStatusText.text = getString(
-                if (engineActive) R.string.settings_room_saved_restart
+                if (isEngineActive()) R.string.settings_room_saved_restart
                 else R.string.settings_room_saved_offline
             )
         } catch (error: Exception) {
@@ -231,6 +244,49 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
                 error.message ?: error.javaClass.simpleName
             )
         }
+    }
+
+    private fun renderReplyMode() {
+        loadingReplyMode = true
+        replyModeGroup.check(
+            when (savedSettings.replyOutputMode) {
+                ReplyOutputMode.VOICE -> R.id.replyVoiceRadio
+                ReplyOutputMode.BEEP -> R.id.replyBeepRadio
+                ReplyOutputMode.SILENT -> R.id.replySilentRadio
+            }
+        )
+        loadingReplyMode = false
+    }
+
+    private fun saveReplyMode(checkedId: Int) {
+        val mode = when (checkedId) {
+            R.id.replyVoiceRadio -> ReplyOutputMode.VOICE
+            R.id.replyBeepRadio -> ReplyOutputMode.BEEP
+            R.id.replySilentRadio -> ReplyOutputMode.SILENT
+            else -> return
+        }
+        val updated = savedSettings.copy(replyOutputMode = mode)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            replyActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_reply_saved_restart
+                else R.string.settings_reply_saved_offline
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "reply mode save failed: ${error.javaClass.simpleName}")
+            replyActionStatusText.text = getString(
+                R.string.settings_reply_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun isEngineActive(): Boolean {
+        val phase = assistantService?.currentSnapshot()?.phase
+        return phase == AssistantService.Phase.LOADING ||
+            phase == AssistantService.Phase.RUNNING ||
+            phase == AssistantService.Phase.PAUSED
     }
 
     private fun sameArea(left: RoomArea, right: RoomArea): Boolean =
