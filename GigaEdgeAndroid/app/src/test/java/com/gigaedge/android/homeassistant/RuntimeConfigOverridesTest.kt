@@ -215,4 +215,79 @@ class RuntimeConfigOverridesTest {
         assertFalse(text.contains("Кухня"))
         assertTrue(text.contains(ReplyStylePrompts.forStyle(ReplyStyle.DETAILED)))
     }
+
+    private val sampleSpotterConfig = """
+        version: spotter.gigaezh.1.0.0
+        nodes:
+          - type: features
+            name: features
+            params:
+              threshold: 9.9
+          - type: event_generator
+            name: event_generator
+            params:
+              activation_mode: all
+              classes:
+                - hotword: wake
+                  ru_hotword: "Гига Ёж"
+                  hotword_group: main
+                  threshold: 0.518
+                  sub_threshold: 0.518
+                  hotword_length_ms: 1300
+                - hotword: background
+                  threshold: 2.0
+                  sub_threshold: 2.0
+                  hotword_length_ms: 0
+    """.trimIndent() + "\n"
+
+    @Test
+    fun spotterThresholdsReplaceOnlyWakeClassAndKeepBackground() {
+        val result = RuntimeConfigOverrides.applySpotterThresholds(sampleSpotterConfig, 0.6f)
+
+        assertTrue(result.contains("          threshold: 0.6\n          sub_threshold: 0.6\n"))
+        assertTrue(result.contains("      threshold: 9.9\n"))
+        assertTrue(result.contains("          threshold: 2.0\n          sub_threshold: 2.0\n"))
+        assertFalse(result.contains("threshold: 0.518"))
+        assertEquals(5, Regex("(?m)^\\s*(?:sub_)?threshold:").findAll(result).count())
+    }
+
+    @Test
+    fun spotterThresholdFormattingMatchesYamlNumbers() {
+        assertTrue(RuntimeConfigOverrides.applySpotterThresholds(sampleSpotterConfig, 0.44f).contains("threshold: 0.44\n"))
+        assertTrue(RuntimeConfigOverrides.applySpotterThresholds(sampleSpotterConfig, 0.518f).contains("threshold: 0.518\n"))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun spotterThresholdsThrowWhenWakeClassMissing() {
+        RuntimeConfigOverrides.applySpotterThresholds(
+            "nodes:\n  - type: event_generator\n    params:\n      classes:\n        - hotword: background\n          threshold: 2.0\n",
+            0.5f
+        )
+    }
+
+    @Test
+    fun ensureSpotterConfigWritesDerivedFileAndUpdatesIt() {
+        val modelDir = tempFolder.newFolder("spotterModel")
+        val spotterDir = java.io.File(modelDir, "spotter/model").apply { mkdirs() }
+        val source = java.io.File(spotterDir, "config.yaml")
+        source.writeText(sampleSpotterConfig, Charsets.UTF_8)
+
+        val derived = RuntimeConfigOverrides.ensureSpotterSensitivityConfig(modelDir, 0.44f)
+        assertEquals(RuntimeConfigOverrides.SPOTTER_CONFIG_NAME, derived.name)
+        assertTrue(derived.isFile)
+        assertTrue(derived.readText(Charsets.UTF_8).contains("threshold: 0.44\n"))
+        assertEquals(sampleSpotterConfig, source.readText(Charsets.UTF_8))
+
+        val updated = RuntimeConfigOverrides.ensureSpotterSensitivityConfig(modelDir, 0.6f)
+        val text = updated.readText(Charsets.UTF_8)
+        assertTrue(text.contains("threshold: 0.6\n"))
+        assertFalse(text.contains("threshold: 0.44"))
+        assertEquals(sampleSpotterConfig, source.readText(Charsets.UTF_8))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun ensureSpotterConfigThrowsWhenModelConfigMissing() {
+        val modelDir = tempFolder.newFolder("spotterMissing")
+        RuntimeConfigOverrides.ensureSpotterSensitivityConfig(modelDir, 0.518f)
+    }
 }

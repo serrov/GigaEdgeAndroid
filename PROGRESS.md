@@ -820,3 +820,53 @@
 - Общее окно открывается только после `ReplyOutcome.SUCCESS`; при `CLARIFICATION` работает штатный graph follow-up (`listen_again` + `reply_played`).
 - В BEEP окно открывается после сигнала + 50 мс; в VOICE — после освобождения TTS AudioTrack (`onTtsStopped`).
 - Если окно продолжения истекло, клиент отправляет `cancel_session`; при этом незавершённая фраза, начатая в последний момент окна, может быть отменена.
+## Этап 4 (0.7.0) — Чувствительность Wake Word
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `eee87f3`
+- **Статус:** реальный threshold/sub_threshold spotter управляется пресетами LOW/NORMAL/HIGH через runtime override; диагностика score/событий работает на POCO. Полная калибровка (30 попыток на пресет в тишине и с шумом) не выполнена — нужен ручной голосовой тест.
+
+### Исследование spotter
+
+- `spotter/model/config.yaml`: узел `event_generator`, `classes` с `hotword: wake`, `threshold: 0.518`, `sub_threshold: 0.518` (upstream), `hotword: background` — 2.0; защита от повторов — `wake_quiet_timer` (12 тиков) в самом spotter-графе.
+- threshold задаётся только в config при создании graph; runtime setter-а нет. Поэтому используется app-managed `config.gigaedge.spotter.yaml`, который генерируется до старта Runtime; под активным Runtime конфиг не меняется, UI сообщает о необходимости перезапуска.
+- output `events_spotter` имеет тип `std::vector<SpotterEvent>` (batch of batches) и содержит события класса `wake` на каждом тике, включая `event_type=NONE` с сырым score ниже порога; на этой основе сделана диагностика без записи аудио.
+
+### Изменения
+
+- `wake/WakeSensitivityThresholds.kt`: `LOW=0.60`, `NORMAL=0.518` (поведение 0.6.1), `HIGH=0.48`; `effectiveThreshold` учитывает валидный `wakeThresholdOverride` (>0 и finite).
+- `homeassistant/RuntimeConfigOverrides.kt`: `applySpotterThresholds` меняет только `threshold`/`sub_threshold` класса `wake` в узле `event_generator`, не затрагивая `background` и `features`; `ensureSpotterSensitivityConfig` атомарно пишет `config.gigaedge.spotter.yaml`, исходный `config.yaml` не изменяется.
+- `native_engine.cpp`: `spotter` регистрируется с `config.gigaedge.spotter.yaml`, если файл есть; подписка на `events_spotter` (`std::vector<SpotterEvent>`) сохраняет последний score/тип/время в атомики; JNI `nativeGetWakeDiagnostics` возвращает JSON `{available, has_value, score, event, age_ms}` (аудио не пишется, score не логируется).
+- `NativeEngine.kt`, `NativeRuntimeController.kt`, `AssistantService.kt`: генерация spotter override при старте, лог `wake_sensitivity=..., wake_threshold=...`, метод `wakeDiagnostics()`.
+- `SettingsActivity.kt` + `activity_settings.xml` + `strings.xml`: карточка «Чувствительность Wake Word» (LOW/NORMAL/HIGH, показ порогов и текущего применённого, сообщение о перезапуске) и карточка «Диагностика Wake Word» (CheckBox «Показывать score детектора», опрос 2 раза/с только при включённом чекбоксе и запущенном движке, строка «Сигнал spotter: score … · событие … · N с назад · порог …»).
+- `wake/WakeDiagnostics.kt`: парсер JSON и проверка свежести.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest assembleDebug --console=plain` → **BUILD SUCCESSFUL**.
+- Unit-тесты: **50**, 0 failures/errors:
+  - `RuntimeConfigOverridesTest` — 16 (+5 тестов spotter: только wake-класс, форматирование, ошибки, derived-файл);
+  - `WakeSensitivityThresholdsTest` — 4; `WakeDiagnosticsTest` — 5;
+  - остальные тесты Этапов 1–3 без регрессий.
+- APK: `app/build/outputs/apk/debug/app-debug.apk`, 51 948 963 байт, SHA-256 `540EDC0B2FE0D19DBCC3AA8C52B9434DFDF4FA31BC83A96D6ECF89716050CEC7`.
+- Логи и артефакты: `logs/stage-04/` (`gradle-test-build.log`, logcat default/HIGH/BEEP/SILENT, sweep 0.46/0.48/0.50, `native-crash-events-spotter.log`, UI XML `s4*.xml`).
+
+### POCO — результаты проверки Этапа 4
+
+- Первая сборка на устройстве выявила native crash `Cannot cast data for output: events_spotter` (подписка была объявлена как `SpotterEvent` вместо `std::vector<SpotterEvent>`); исправлено, лог сохранён в `logs/stage-04/native-crash-events-spotter.log`. После исправления крашей нет.
+- **Defaults:** `wake_sensitivity=NORMAL, wake_threshold=0.518`; создан `config.gigaedge.spotter.yaml` с `threshold: 0.518` / `sub_threshold: 0.518`; лог `part spotter registered (config.gigaedge.spotter.yaml)`; оригинальный `config.yaml` не изменился (md5 `cb404a251e8faca140cc4c8427c02cac`).
+- **UI:** «Порог spotter: низкая 0.600 · обычная 0.518 · высокая 0.480. Сейчас применяется: 0.518.»; выбран NORMAL; переключатель диагностики по умолчанию выключен, текст «Диагностика выключена.».
+- **Выбор HIGH через UI:** `wake_sensitivity=HIGH` в `assistant_prefs`, статус «Чувствительность Wake Word сохранена. Изменение вступит в силу после перезапуска ассистента…». После force-stop и повторного запуска: `wake_sensitivity=HIGH, wake_threshold=0.480`; `config.gigaedge.spotter.yaml` содержит `threshold: 0.48` / `sub_threshold: 0.48`, native использует его; радио HIGH сохраняется после перезапуска.
+- **Диагностика:** `wake diagnostics subscribed to events_spotter`; после включения чекбокса на запущенном движке экран показывает «Сигнал spotter: score 0.414 · событие NONE · 0 с назад · порог 0.518» (реальный score из SDK). `uiautomator dump` при включённой диагностике сначала падал `could not get idle state` из-за обновления текста на каждом 100-мс снапшоте; обновление перенесено на фазовые переходы и 500-мс таймер, после чего дампы работают.
+- **BEEP и SILENT:** `part spotter registered (config.gigaedge.spotter.yaml)`, `wake diagnostics subscribed to events_spotter`, `part tts skipped (reply output mode BEEP/SILENT)`; процесс жив, крашей нет. Акустическая проверка детекции в этих режимах не выполнялась.
+- **Наблюдения по фоновому шуму (не замена калибровке):** при пороге 0.44 за ~30 с зафиксировано 6+ ложных `session started: activation=word`; 0.46 — 1 за ~24 с; 0.48, 0.50 и 0.518 — 0 за ~24–26 с в той же комнате без контролируемой речи. Поэтому `HIGH` уменьшен с 0.44 до 0.48 (проверки 0.46–0.50 выполнялись через `wake_threshold_override` в `assistant_prefs`).
+- **Не проверено голосом на POCO:** 30 wake-попыток на каждый пресет в тишине и при умеренном фоновом шуме, false accept / false reject rate, реальный hit/miss для LOW/NORMAL/HIGH. Значения `LOW=0.60` и `HIGH=0.48` остаются предварительными до ручной голосовой калибровки.
+- **Очистка:** тестовые `assistant_prefs`/`test_mcp_prefs` и derived `config.gigaedge.*.yaml` удалены, приложение остановлено, модели на месте (604 МиБ), установлен финальный APK Этапа 4.
+
+### Ограничения
+
+- Порог применяется только при создании Runtime (перезапуск ассистента); изменить порог у активного Runtime нельзя.
+- Детектор работает в BEEP/SILENT (spotter остаётся в графе), но акустически это не проверено.
+- Диагностика показывает последний сырой score класса `wake` (включая `NONE` ниже порога), а не только срабатывания; история не хранится.
+- Калибровочные значения требуют ручной голосовой проверки по методике ТЗ (9.4/9.5).

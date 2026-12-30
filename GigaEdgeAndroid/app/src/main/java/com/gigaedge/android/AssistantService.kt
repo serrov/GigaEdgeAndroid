@@ -29,7 +29,9 @@ import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
 import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
 import com.gigaedge.android.settings.ReplyOutputMode
+import com.gigaedge.android.wake.WakeSensitivityThresholds
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -196,6 +198,9 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
     /** Техническая сводка MCP-интеграции для экрана настроек (JSON, без токена); пусто, если движок не запущен. */
     fun integrationInfo(): String = controller?.integrationInfo().orEmpty()
 
+    /** Диагностика spotter (JSON, без аудио); пустая строка, если движок не запущен. */
+    fun wakeDiagnostics(): String = controller?.wakeDiagnostics().orEmpty()
+
     // ---- Запуск / остановка ----
 
     private fun handleStartRequest() {
@@ -305,11 +310,15 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 modelRoot,
                 if (settings.conversationContinuationEnabled) settings.conversationWindowSeconds else null
             )
+            val wakeThreshold = WakeSensitivityThresholds.effectiveThreshold(settings)
+            RuntimeConfigOverrides.ensureSpotterSensitivityConfig(modelRoot, wakeThreshold)
             Log.i(
                 TAG,
                 "runtime configs prepared: room_selected=${!settings.roomName.isNullOrBlank()}, " +
                     "reply_style=${settings.replyStyle.name}, " +
-                    "continuation=${settings.conversationContinuationEnabled}"
+                    "continuation=${settings.conversationContinuationEnabled}, " +
+                    "wake_sensitivity=${settings.wakeSensitivity.name}, " +
+                    "wake_threshold=${String.format(Locale.US, "%.3f", wakeThreshold)}"
             )
         } catch (error: Exception) {
             Log.e(TAG, "runtime configs failed: ${error.javaClass.simpleName}")

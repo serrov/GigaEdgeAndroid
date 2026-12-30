@@ -143,6 +143,20 @@ class NativeRuntimeController(private val listener: Listener) {
         }
     }
 
+    /** Диагностика spotter (JSON); пустая строка, если движок не запущен. */
+    fun wakeDiagnostics(): String {
+        synchronized(lock) {
+            val current = handle
+            if (current == 0L || state != State.RUNNING) return ""
+            return try {
+                NativeEngine.nativeGetWakeDiagnostics(current)
+            } catch (error: Exception) {
+                Log.w(TAG, "nativeGetWakeDiagnostics failed: ${error.message}")
+                ""
+            }
+        }
+    }
+
     fun stop() {
         val currentHandle: Long
         val currentState: State

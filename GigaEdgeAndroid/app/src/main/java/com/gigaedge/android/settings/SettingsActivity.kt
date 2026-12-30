@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.widget.AdapterView
@@ -21,6 +23,9 @@ import com.gigaedge.android.AssistantService
 import com.gigaedge.android.R
 import com.gigaedge.android.homeassistant.RoomArea
 import com.gigaedge.android.homeassistant.RoomCatalog
+import com.gigaedge.android.wake.WakeDiagnostics
+import com.gigaedge.android.wake.WakeSensitivityThresholds
+import java.util.Locale
 
 /**
  * Настройки ассистента (0.7.0). В Этапе 1 содержит выбор комнаты телефона;
@@ -50,6 +55,14 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var continuationSwitch: CheckBox
     private lateinit var continuationWindowSpinner: Spinner
     private lateinit var continuationActionStatusText: TextView
+    private lateinit var wakeSensitivityGroup: RadioGroup
+    private lateinit var wakeLowRadio: RadioButton
+    private lateinit var wakeNormalRadio: RadioButton
+    private lateinit var wakeHighRadio: RadioButton
+    private lateinit var wakeThresholdText: TextView
+    private lateinit var wakeSensitivityActionStatusText: TextView
+    private lateinit var wakeDiagnosticsSwitch: CheckBox
+    private lateinit var wakeDiagnosticsText: TextView
     private lateinit var backButton: Button
 
     private var assistantService: AssistantService? = null
@@ -58,6 +71,17 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private var loadingReplyMode = false
     private var loadingReplyStyle = false
     private var loadingContinuation = false
+    private var loadingWakeSensitivity = false
+
+    private val diagnosticsHandler = Handler(Looper.getMainLooper())
+    private val diagnosticsTick = object : Runnable {
+        override fun run() {
+            updateWakeDiagnostics()
+            if (wakeDiagnosticsSwitch.isChecked) {
+                diagnosticsHandler.postDelayed(this, WAKE_DIAGNOSTICS_INTERVAL_MS)
+            }
+        }
+    }
 
     private var savedSettings: AssistantSettings = AssistantSettings()
     private var roomOptions: List<RoomOption> = emptyList()
@@ -107,6 +131,14 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         continuationSwitch = findViewById(R.id.continuationSwitch)
         continuationWindowSpinner = findViewById(R.id.continuationWindowSpinner)
         continuationActionStatusText = findViewById(R.id.continuationActionStatusText)
+        wakeSensitivityGroup = findViewById(R.id.wakeSensitivityGroup)
+        wakeLowRadio = findViewById(R.id.wakeLowRadio)
+        wakeNormalRadio = findViewById(R.id.wakeNormalRadio)
+        wakeHighRadio = findViewById(R.id.wakeHighRadio)
+        wakeThresholdText = findViewById(R.id.wakeThresholdText)
+        wakeSensitivityActionStatusText = findViewById(R.id.wakeSensitivityActionStatusText)
+        wakeDiagnosticsSwitch = findViewById(R.id.wakeDiagnosticsSwitch)
+        wakeDiagnosticsText = findViewById(R.id.wakeDiagnosticsText)
         backButton = findViewById(R.id.settingsBackButton)
 
         savedSettings = AssistantSettingsRepository.load(this)
@@ -114,6 +146,9 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         renderReplyMode()
         renderReplyStyle()
         renderContinuation()
+        renderWakeSensitivity()
+        wakeDiagnosticsSwitch.isChecked = savedInstanceState?.getBoolean(KEY_WAKE_DIAGNOSTICS, false) == true
+        updateWakeDiagnostics()
         replyModeGroup.setOnCheckedChangeListener { _, checkedId ->
             if (!loadingReplyMode) saveReplyMode(checkedId)
         }
@@ -137,9 +172,22 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
 
+        wakeSensitivityGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (!loadingWakeSensitivity) saveWakeSensitivity(checkedId)
+        }
+        wakeDiagnosticsSwitch.setOnCheckedChangeListener { _, checked ->
+            if (checked) startWakeDiagnostics() else stopWakeDiagnostics()
+            updateWakeDiagnostics()
+        }
+
         roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
         roomSaveButton.setOnClickListener { saveRoomSelection() }
         backButton.setOnClickListener { finish() }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_WAKE_DIAGNOSTICS, wakeDiagnosticsSwitch.isChecked)
     }
 
     override fun onStart() {
@@ -156,9 +204,11 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
                 Log.w(TAG, "bindService failed: ${error.javaClass.simpleName}")
             }
         }
+        if (wakeDiagnosticsSwitch.isChecked) startWakeDiagnostics()
     }
 
     override fun onStop() {
+        stopWakeDiagnostics()
         if (serviceBound) {
             assistantService?.removeListener(this)
             try {
@@ -175,6 +225,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         if (snapshot.phase != lastPhase) {
             lastPhase = snapshot.phase
             refreshRoomCatalog()
+            if (wakeDiagnosticsSwitch.isChecked) updateWakeDiagnostics()
         }
     }
 
@@ -407,6 +458,106 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         }
     }
 
+    private fun renderWakeSensitivity() {
+        loadingWakeSensitivity = true
+        wakeSensitivityGroup.check(
+            when (savedSettings.wakeSensitivity) {
+                WakeSensitivityPreset.LOW -> R.id.wakeLowRadio
+                WakeSensitivityPreset.NORMAL -> R.id.wakeNormalRadio
+                WakeSensitivityPreset.HIGH -> R.id.wakeHighRadio
+            }
+        )
+        loadingWakeSensitivity = false
+        wakeThresholdText.text = getString(
+            R.string.settings_wake_thresholds,
+            formatThreshold(WakeSensitivityThresholds.thresholdFor(WakeSensitivityPreset.LOW)),
+            formatThreshold(WakeSensitivityThresholds.thresholdFor(WakeSensitivityPreset.NORMAL)),
+            formatThreshold(WakeSensitivityThresholds.thresholdFor(WakeSensitivityPreset.HIGH)),
+            formatThreshold(WakeSensitivityThresholds.effectiveThreshold(savedSettings))
+        )
+    }
+
+    private fun saveWakeSensitivity(checkedId: Int) {
+        val preset = when (checkedId) {
+            R.id.wakeLowRadio -> WakeSensitivityPreset.LOW
+            R.id.wakeNormalRadio -> WakeSensitivityPreset.NORMAL
+            R.id.wakeHighRadio -> WakeSensitivityPreset.HIGH
+            else -> return
+        }
+        val updated = savedSettings.copy(
+            wakeSensitivity = preset,
+            wakeThresholdOverride = null,
+        )
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            renderWakeSensitivity()
+            wakeSensitivityActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_wake_saved_restart
+                else R.string.settings_wake_saved_offline
+            )
+            if (wakeDiagnosticsSwitch.isChecked) updateWakeDiagnostics()
+        } catch (error: Exception) {
+            Log.e(TAG, "wake sensitivity save failed: ${error.javaClass.simpleName}")
+            renderWakeSensitivity()
+            wakeSensitivityActionStatusText.text = getString(
+                R.string.settings_wake_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun startWakeDiagnostics() {
+        diagnosticsHandler.removeCallbacks(diagnosticsTick)
+        diagnosticsHandler.post(diagnosticsTick)
+    }
+
+    private fun stopWakeDiagnostics() {
+        diagnosticsHandler.removeCallbacks(diagnosticsTick)
+    }
+
+    private fun updateWakeDiagnostics() {
+        if (!::wakeDiagnosticsText.isInitialized) return
+        if (!wakeDiagnosticsSwitch.isChecked) {
+            setWakeDiagnosticsText(getString(R.string.settings_wake_diag_idle))
+            return
+        }
+        val threshold = formatThreshold(WakeSensitivityThresholds.effectiveThreshold(savedSettings))
+        val phase = assistantService?.currentSnapshot()?.phase
+        if (phase != AssistantService.Phase.RUNNING) {
+            setWakeDiagnosticsText(getString(R.string.settings_wake_diag_engine_off))
+            return
+        }
+        val diagnostics = WakeDiagnostics.parse(assistantService?.wakeDiagnostics().orEmpty())
+        if (diagnostics == null || !diagnostics.available) {
+            setWakeDiagnosticsText(getString(R.string.settings_wake_diag_unsupported))
+            return
+        }
+        if (!diagnostics.hasValue) {
+            setWakeDiagnosticsText(getString(R.string.settings_wake_diag_waiting, threshold))
+            return
+        }
+        val score = String.format(Locale.US, "%.3f", diagnostics.score ?: 0f)
+        val ageSeconds = (diagnostics.ageMs ?: 0L) / 1000L
+        setWakeDiagnosticsText(
+            getString(
+                R.string.settings_wake_diag_event,
+                diagnostics.event ?: "UNKNOWN",
+                score,
+                ageSeconds,
+                threshold
+            )
+        )
+    }
+
+    private fun setWakeDiagnosticsText(text: String) {
+        if (wakeDiagnosticsText.text.toString() != text) {
+            wakeDiagnosticsText.text = text
+        }
+    }
+
+    private fun formatThreshold(value: Float): String = String.format(Locale.US, "%.3f", value)
+
     private fun isEngineActive(): Boolean {
         val phase = assistantService?.currentSnapshot()?.phase
         return phase == AssistantService.Phase.LOADING ||
@@ -419,6 +570,8 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
 
     companion object {
         private const val TAG = "GigaEdgeSettings"
+        private const val KEY_WAKE_DIAGNOSTICS = "wake_diagnostics_visible"
+        private const val WAKE_DIAGNOSTICS_INTERVAL_MS = 500L
         private val WINDOW_SECONDS = listOf(5, 10, 20)
     }
 }

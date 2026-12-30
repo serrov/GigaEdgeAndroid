@@ -59,4 +59,7 @@ internal object NativeEngine {
     external fun nativePollTtsAudio(handle: Long, timeoutMs: Int): ShortArray?
 
     external fun nativeGetTtsSampleRate(handle: Long): Int
+
+    /** Диагностика spotter: JSON {available, has_value, score, event, age_ms}; без аудио и токенов. */
+    external fun nativeGetWakeDiagnostics(handle: Long): String
 }

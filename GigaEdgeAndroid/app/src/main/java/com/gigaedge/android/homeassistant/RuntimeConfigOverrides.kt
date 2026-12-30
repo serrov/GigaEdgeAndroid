@@ -3,6 +3,7 @@ package com.gigaedge.android.homeassistant
 import com.gigaedge.android.dialogue.ReplyStylePrompts
 import com.gigaedge.android.settings.ReplyStyle
 import java.io.File
+import java.util.Locale
 
 /**
  * Генерирует app-managed runtime-конфиги рядом с исходными конфигами модели.
@@ -16,6 +17,7 @@ object RuntimeConfigOverrides {
     const val MCP_ROOM_CONFIG_NAME = "config.gigaedge.mcp.yaml"
     const val LOCAL_STYLE_CONFIG_NAME = "config.gigaedge.local.yaml"
     const val CONTINUATION_CONFIG_NAME = "config.gigaedge.continuation.yaml"
+    const val SPOTTER_CONFIG_NAME = "config.gigaedge.spotter.yaml"
 
     /**
      * Создаёт/обновляет MCP-конфиг с выбранной комнатой и стилем ответа.
@@ -71,6 +73,94 @@ object RuntimeConfigOverrides {
         val updated = applyContinuationTimer(original, windowSeconds)
         writeIfChanged(target, updated)
         return target
+    }
+
+    /** Создаёт/обновляет spotter-конфиг с реальным threshold/sub_threshold класса wake. */
+    fun ensureSpotterSensitivityConfig(modelDir: File, threshold: Float): File {
+        val source = File(modelDir, "spotter/model/config.yaml")
+        if (!source.isFile) {
+            throw IllegalStateException(
+                "spotter/model/config.yaml не найден в каталоге модели: ${source.absolutePath}"
+            )
+        }
+        val original = source.readText(Charsets.UTF_8)
+        val updated = applySpotterThresholds(original, threshold)
+        val target = File(source.parentFile, SPOTTER_CONFIG_NAME)
+        writeIfChanged(target, updated)
+        return target
+    }
+
+    /** Меняет threshold и sub_threshold только у класса `hotword: wake` узла `event_generator`. */
+    fun applySpotterThresholds(configText: String, threshold: Float): String {
+        val thresholdText = formatThreshold(threshold)
+        val lines = configText.split("\n").toMutableList()
+        var nodeIndent = -1
+        var wakeClassIndent = -1
+        var replacedThreshold = false
+        var replacedSubThreshold = false
+
+        for (index in lines.indices) {
+            val raw = lines[index]
+            val trimmed = raw.trim()
+            val indent = raw.takeWhile { it == ' ' || it == '\t' }.length
+
+            if (trimmed.startsWith("- type:")) {
+                val nodeType = trimmed.removePrefix("- type:").trim().trim('"', '\'')
+                if (nodeIndent >= 0 && indent <= nodeIndent) {
+                    nodeIndent = -1
+                    wakeClassIndent = -1
+                }
+                if (nodeType == "event_generator") {
+                    nodeIndent = indent
+                    wakeClassIndent = -1
+                }
+                continue
+            }
+            if (nodeIndent < 0) continue
+            if (trimmed.startsWith("- name:") && indent <= nodeIndent) {
+                nodeIndent = -1
+                wakeClassIndent = -1
+                continue
+            }
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+
+            if (trimmed.startsWith("- hotword:")) {
+                if (wakeClassIndent >= 0 && indent <= wakeClassIndent) {
+                    wakeClassIndent = -1
+                }
+                val hotword = trimmed.removePrefix("- hotword:").trim().trim('"', '\'')
+                if (hotword == "wake") {
+                    wakeClassIndent = indent
+                }
+                continue
+            }
+            if (wakeClassIndent >= 0 && indent > wakeClassIndent) {
+                when {
+                    trimmed.startsWith("threshold:") -> {
+                        val prefix = raw.substring(0, raw.indexOf("threshold:"))
+                        lines[index] = prefix + "threshold: " + thresholdText
+                        replacedThreshold = true
+                    }
+                    trimmed.startsWith("sub_threshold:") -> {
+                        val prefix = raw.substring(0, raw.indexOf("sub_threshold:"))
+                        lines[index] = prefix + "sub_threshold: " + thresholdText
+                        replacedSubThreshold = true
+                    }
+                }
+            }
+        }
+        if (!replacedThreshold) {
+            throw IllegalStateException("в spotter/model/config.yaml не найден threshold класса wake")
+        }
+        if (!replacedSubThreshold) {
+            throw IllegalStateException("в spotter/model/config.yaml не найден sub_threshold класса wake")
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun formatThreshold(value: Float): String {
+        val formatted = String.format(Locale.US, "%.3f", value)
+        return formatted.trimEnd('0').trimEnd('.')
     }
 
     /** Заменяет только `current_room:` внутри params узла `- name: ha_catalog`. */

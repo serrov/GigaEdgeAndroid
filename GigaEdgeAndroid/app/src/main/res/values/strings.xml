@@ -205,4 +205,21 @@
     <string name="settings_continuation_saved_restart">Настройка продолжения диалога сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
     <string name="settings_continuation_saved_offline">Настройка продолжения диалога сохранена и будет применена при следующем запуске ассистента.</string>
     <string name="settings_continuation_error_save">Не удалось сохранить настройку продолжения диалога: %1$s</string>
+    <string name="settings_wake_title">Чувствительность Wake Word</string>
+    <string name="settings_wake_note">Пресет меняет реальный порог threshold и sub_threshold класса wake в spotter (config.gigaedge.spotter.yaml). Низкая — меньше ложных срабатываний, высокая — чувствительнее к тихой речи. Изменение применяется после перезапуска ассистента.</string>
+    <string name="settings_wake_low">Низкая — меньше ложных срабатываний</string>
+    <string name="settings_wake_normal">Обычная — штатное поведение модели (по умолчанию)</string>
+    <string name="settings_wake_high">Высокая — чувствительнее к тихой речи</string>
+    <string name="settings_wake_thresholds">Порог spotter: низкая %1$s · обычная %2$s · высокая %3$s. Сейчас применяется: %4$s.</string>
+    <string name="settings_wake_saved_restart">Чувствительность Wake Word сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
+    <string name="settings_wake_saved_offline">Чувствительность Wake Word сохранена и будет применена при следующем запуске ассистента.</string>
+    <string name="settings_wake_error_save">Не удалось сохранить чувствительность Wake Word: %1$s</string>
+    <string name="settings_wake_diag_title">Диагностика Wake Word</string>
+    <string name="settings_wake_diag_note">Короткий диагностический режим: показывает score и тип событий реального spotter. Аудио не записывается; работает только при запущенном ассистенте.</string>
+    <string name="settings_wake_diag_switch">Показывать score детектора</string>
+    <string name="settings_wake_diag_idle">Диагностика выключена.</string>
+    <string name="settings_wake_diag_engine_off">Запустите ассистента, чтобы увидеть сигнал spotter.</string>
+    <string name="settings_wake_diag_unsupported">SDK не отдаёт события spotter — диагностика недоступна.</string>
+    <string name="settings_wake_diag_waiting">Ожидание событий spotter (порог %1$s)…</string>
+    <string name="settings_wake_diag_event">Сигнал spotter: score %2$s · событие %1$s · %3$d с назад · порог %4$s</string>
 </resources>

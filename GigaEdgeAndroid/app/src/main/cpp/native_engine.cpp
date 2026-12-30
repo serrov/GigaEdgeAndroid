@@ -29,6 +29,7 @@
 #include "giga_edge/modules/mcp/capability.h"
 #include "giga_edge/modules/mcp/connection.h"
 #include "giga_edge/modules/mcp_http/http_connection.h"
+#include "giga_edge/modules/spotter/spotter_event.h"
 #include "giga_edge/modules/tts/synthesized_audio.h"
 #include "giga_edge/modules/web_transport_curl/curl_web_transport.h"
 #include "giga_edge/nodes/registration.h"
@@ -152,6 +153,25 @@ constexpr char kMcpRoomConfigName[] = "config.gigaedge.mcp.yaml";
 constexpr char kLocalStyleConfigName[] = "config.gigaedge.local.yaml";
 // App-managed offline_assistant config with the conversation-window session timer.
 constexpr char kContinuationConfigName[] = "config.gigaedge.continuation.yaml";
+// App-managed spotter config with the selected wake-word sensitivity threshold.
+constexpr char kSpotterConfigName[] = "config.gigaedge.spotter.yaml";
+
+int64_t SteadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()
+  ).count();
+}
+
+const char* SpotterEventTypeName(int value) {
+  switch (static_cast<SpotterEventType>(value)) {
+    case SpotterEventType::NONE: return "NONE";
+    case SpotterEventType::SUBACTIVATION: return "SUBACTIVATION";
+    case SpotterEventType::ACTIVATION: return "ACTIVATION";
+    case SpotterEventType::DISABLED: return "DISABLED";
+    case SpotterEventType::QUICK_COMMAND: return "QUICK_COMMAND";
+  }
+  return "UNKNOWN";
+}
 constexpr std::size_t kMcpConnectTimeoutMs = 8000;
 constexpr std::size_t kHaConnectTimeoutMs = 15000;
 
@@ -721,6 +741,22 @@ public:
         }
         part.versions["offline_assistant"] = SubmodelVersion{continuation_config};
         LOGI("part offline_assistant registered (%s)", continuation_config.c_str());
+      } else if (part_name == "spotter") {
+        std::string spotter_config = "config.yaml";
+        if (std::filesystem::exists(part_dir / "model" / kSpotterConfigName)) {
+          spotter_config = kSpotterConfigName;
+        }
+        bool updated = false;
+        for (auto& [version_id, version] : part.versions) {
+          if (version_id.find("spotter") != std::string::npos) {
+            version = SubmodelVersion{spotter_config};
+            updated = true;
+          }
+        }
+        if (!updated) {
+          throw std::runtime_error("spotter meta.json has no spotter version");
+        }
+        LOGI("part spotter registered (%s)", spotter_config.c_str());
       } else {
         LOGI("part %s registered", part_id);
       }
@@ -802,6 +838,43 @@ public:
           PushTts(std::move(chunk));
         }
       );
+    }
+
+    // Diagnostic subscription for the real spotter score (never stores audio, never logs scores).
+    if (runtime_->HasOutput({}, "events_spotter")) {
+      try {
+        runtime_->Subscribe<std::vector<SpotterEvent>>(
+          {}, "events_spotter", [this](const std::vector<SpotterEvent>& events, const std::any&) {
+            float best = -1.0F;
+            int best_type = static_cast<int>(SpotterEventType::NONE);
+            bool found = false;
+            for (const auto& batch : events) {
+              for (const auto& event : batch) {
+                if (event.hot_word != "wake" && event.hotword_id != "wake") {
+                  continue;
+                }
+                if (!found || event.score > best) {
+                  best = event.score;
+                  best_type = static_cast<int>(event.event_type);
+                  found = true;
+                }
+              }
+            }
+            if (found) {
+              spotter_last_score_.store(best);
+              spotter_last_event_type_.store(best_type);
+              spotter_last_at_ms_.store(SteadyNowMs());
+              spotter_has_value_.store(true);
+            }
+          }
+        );
+        spotter_diagnostics_available_.store(true);
+        LOGI("wake diagnostics subscribed to events_spotter");
+      } catch (const std::exception& error) {
+        LOGI("wake diagnostics subscribe failed: %s", error.what());
+      }
+    } else {
+      LOGI("wake diagnostics unavailable: events_spotter output not found");
     }
 
     if (mcp_enabled) {
@@ -970,6 +1043,22 @@ public:
     info_.connect_error = CompactText(
       method + " failed: code=" + std::to_string(static_cast<int>(error.code)) + " " + error.message, 240
     );
+  }
+
+  // Live score of the real spotter detector for the optional diagnostics UI (JSON; no audio/token).
+  std::string WakeDiagnosticsJson() const {
+    Json::Value root(Json::objectValue);
+    root["available"] = spotter_diagnostics_available_.load();
+    root["has_value"] = spotter_has_value_.load();
+    if (spotter_has_value_.load()) {
+      root["score"] = spotter_last_score_.load();
+      root["event"] = SpotterEventTypeName(spotter_last_event_type_.load());
+      const int64_t age = std::max<int64_t>(0, SteadyNowMs() - spotter_last_at_ms_.load());
+      root["age_ms"] = static_cast<Json::Int64>(age);
+    }
+    Json::StreamWriterBuilder builder;
+    builder["indentation"] = "";
+    return Json::writeString(builder, root);
   }
 
   // Technical integration summary for the Home Assistant settings screen (JSON, never contains the token).
@@ -1161,6 +1250,11 @@ private:
   std::atomic<bool> tool_error_in_turn_{false};
   std::atomic<bool> manual_activation_requested_{false};
   std::atomic<bool> cancel_session_requested_{false};
+  std::atomic<bool> spotter_diagnostics_available_{false};
+  std::atomic<bool> spotter_has_value_{false};
+  std::atomic<float> spotter_last_score_{-1.0F};
+  std::atomic<int> spotter_last_event_type_{0};
+  std::atomic<int64_t> spotter_last_at_ms_{0};
 
   std::mutex push_mutex_;
   int32_t chunk_id_ = 0;
@@ -1385,6 +1479,15 @@ JNIEXPORT jint JNICALL
 Java_com_gigaedge_android_NativeEngine_nativeGetTtsSampleRate(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
   Engine* engine = FromHandle(handle);
   return engine == nullptr ? 0 : engine->LastTtsSampleRate();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_gigaedge_android_NativeEngine_nativeGetWakeDiagnostics(
+  JNIEnv* env, jobject /*thiz*/, jlong handle
+) {
+  Engine* engine = FromHandle(handle);
+  const std::string json = engine == nullptr ? std::string("{}") : engine->WakeDiagnosticsJson();
+  return env->NewStringUTF(json.c_str());
 }
 
 } // extern "C"
