@@ -15,80 +15,51 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.gigaedge.android.enhance.EnhanceState
 import com.gigaedge.android.enhance.EnhanceTexts
+import com.gigaedge.android.history.CommandHistoryActivity
+import com.gigaedge.android.history.CommandHistoryRepository
+import com.gigaedge.android.models.ModelStorage
+import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
+import com.gigaedge.android.settings.DialogSettingsActivity
 import com.gigaedge.android.settings.ReplyOutputMode
-import java.util.Locale
+import com.gigaedge.android.settings.RoomSettingsActivity
+import com.gigaedge.android.settings.SettingsActivity
+import com.gigaedge.android.settings.VoiceSettingsActivity
+import com.gigaedge.android.settings.WakeSensitivityPreset
+import com.gigaedge.android.settings.WakeWordSettingsActivity
+import org.json.JSONObject
 
-/**
- * Этап 9: управление foreground-сервисом AssistantService (тип microphone).
- *
- * Start запускает сервис из видимой Activity после разрешений RECORD_AUDIO и
- * POST_NOTIFICATIONS. Сервис владеет native runtime, микрофоном, TTS, WakeLock и
- * аудио-фокусом; Activity только связывается с ним и отображает состояние.
- * Stop из Activity или уведомления освобождает микрофон и уничтожает runtime.
- *
- * Отдельная настройка «Test MCP (виртуальный дом)» по умолчанию выключена: тогда
- * сеть не используется, работает локальный диалог этапа 7. Если пользователь явно
- * включил её и указал http(s)-URL, сервис при запуске подключается к тестовому
- * MCP virtual_house по LAN (без токена, Home Assistant не используется).
- */
+/** Компактный главный экран: состояние ассистента, одно основное действие и быстрые переходы. */
 class MainActivity : Activity() {
 
-    private enum class ShellState {
-        IDLE,
-        LOADING,
-        RUNNING,
-        PAUSED,
-        ERROR,
-    }
+    private enum class ShellState { IDLE, LOADING, RUNNING, PAUSED, ERROR }
 
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
-    private lateinit var compactStatusText: TextView
-    private lateinit var enhanceWarningText: TextView
-    private lateinit var errorText: TextView
-    private lateinit var startButton: Button
-    private lateinit var stopButton: Button
-
-    private lateinit var modelText: TextView
-    private lateinit var wakeText: TextView
+    private lateinit var statusProgress: ProgressBar
+    private lateinit var modelModeText: TextView
+    private lateinit var integrationText: TextView
+    private lateinit var levelRow: View
     private lateinit var engineLevelBar: ProgressBar
     private lateinit var engineLevelText: TextView
+    private lateinit var primaryActionButton: Button
+    private lateinit var pausedHintText: TextView
+    private lateinit var errorText: TextView
+    private lateinit var errorDetailsButton: Button
+    private lateinit var enhanceWarningText: TextView
+    private lateinit var quickRoomValue: TextView
+    private lateinit var quickReplyValue: TextView
+    private lateinit var quickWakeValue: TextView
     private lateinit var transcriptText: TextView
     private lateinit var replyText: TextView
     private lateinit var continuationStatusText: TextView
-    private lateinit var ttsText: TextView
-
-    private lateinit var testMcpSwitch: CheckBox
-    private lateinit var testMcpUrlInput: EditText
-    private lateinit var testMcpStatusText: TextView
-    private var loadingTestMcpFields = false
-
-    private lateinit var haSummaryText: TextView
-    private lateinit var haSettingsButton: Button
-    private lateinit var assistantSettingsButton: Button
-    private lateinit var diagnosticsButton: Button
-    private lateinit var historyButton: Button
-    private lateinit var modelsButton: Button
-
-    private lateinit var micStatusText: TextView
-    private lateinit var audioLevelBar: ProgressBar
-    private lateinit var audioMetricsText: TextView
-    private lateinit var recordButton: Button
-    private lateinit var toneStatusText: TextView
-    private lateinit var playToneButton: Button
-
-    private lateinit var audioController: AudioProbeController
 
     private var assistantService: AssistantService? = null
     private var serviceBound = false
@@ -112,81 +83,7 @@ class MainActivity : Activity() {
             assistantService?.removeListener(snapshotListener)
             assistantService = null
             serviceBound = false
-            if (state != ShellState.ERROR && state != ShellState.IDLE) {
-                applySnapshot(AssistantService.Snapshot())
-            }
-        }
-    }
-
-    private val audioListener = object : AudioProbeController.Listener {
-        override fun onRecordingStarted(sampleRate: Int, usedFallbackRate: Boolean) {
-            micStatusText.setTextColor(getColor(R.color.on_surface))
-            micStatusText.text = getString(
-                if (usedFallbackRate) R.string.mic_status_recording_fallback
-                else R.string.mic_status_recording,
-                sampleRate
-            )
-            audioLevelBar.progress = 0
-            audioMetricsText.setText(R.string.audio_metrics_idle)
-            updateControls()
-        }
-
-        override fun onRecordingProgress(
-            levelPercent: Int,
-            rms: Int,
-            peak: Int,
-            durationSeconds: Double,
-        ) {
-            audioLevelBar.progress = levelPercent
-            val duration = String.format(Locale.getDefault(), "%.1f", durationSeconds)
-            audioMetricsText.text = getString(
-                R.string.audio_metrics_format,
-                levelPercent,
-                rms,
-                peak,
-                duration
-            )
-        }
-
-        override fun onRecordingStopped() {
-            micStatusText.setTextColor(getColor(R.color.on_surface))
-            micStatusText.setText(R.string.mic_status_stopped)
-            updateControls()
-        }
-
-        override fun onRecordingError(message: String?) {
-            if (audioController.isRecording) {
-                audioController.stopRecording()
-            }
-            showMicError(message)
-        }
-
-        override fun onToneStarted(sampleRate: Int) {
-            toneStatusText.setTextColor(getColor(R.color.on_surface))
-            toneStatusText.text = getString(R.string.tone_status_playing, sampleRate)
-            updateControls()
-        }
-
-        override fun onToneCompleted(sampleRate: Int) {
-            toneStatusText.setTextColor(getColor(R.color.on_surface))
-            toneStatusText.text = getString(R.string.tone_status_done, sampleRate)
-            updateControls()
-        }
-
-        override fun onToneStopped() {
-            toneStatusText.setTextColor(getColor(R.color.on_surface))
-            toneStatusText.setText(R.string.tone_status_stopped)
-            updateControls()
-        }
-
-        override fun onToneError(message: String?) {
-            toneStatusText.setTextColor(getColor(R.color.status_error))
-            toneStatusText.text = if (message.isNullOrBlank()) {
-                getString(R.string.tone_error_init)
-            } else {
-                getString(R.string.tone_error_format, message)
-            }
-            updateControls()
+            applySnapshot(AssistantService.Snapshot())
         }
     }
 
@@ -194,90 +91,77 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        com.gigaedge.android.models.ModelStorage.recoverIfNeeded(this)
-        val historySettings = com.gigaedge.android.settings.AssistantSettingsRepository.load(this)
-        if (historySettings.commandHistoryEnabled) {
-            com.gigaedge.android.history.CommandHistoryRepository.getInstance(applicationContext)
-                .enforceRetentionAsync(historySettings.commandHistoryRetentionDays)
+        ModelStorage.recoverIfNeeded(this)
+        val saved = AssistantSettingsRepository.load(this)
+        if (saved.commandHistoryEnabled) {
+            CommandHistoryRepository.getInstance(applicationContext)
+                .enforceRetentionAsync(saved.commandHistoryRetentionDays)
         }
 
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
-        compactStatusText = findViewById(R.id.compactStatusText)
-        enhanceWarningText = findViewById(R.id.enhanceWarningText)
-        errorText = findViewById(R.id.errorText)
-        startButton = findViewById(R.id.startButton)
-        stopButton = findViewById(R.id.stopButton)
-
-        modelText = findViewById(R.id.modelText)
-        wakeText = findViewById(R.id.wakeText)
+        statusProgress = findViewById(R.id.statusProgress)
+        modelModeText = findViewById(R.id.modelModeText)
+        integrationText = findViewById(R.id.integrationText)
+        levelRow = findViewById(R.id.levelRow)
         engineLevelBar = findViewById(R.id.engineLevelBar)
         engineLevelText = findViewById(R.id.engineLevelText)
+        primaryActionButton = findViewById(R.id.primaryActionButton)
+        pausedHintText = findViewById(R.id.pausedHintText)
+        errorText = findViewById(R.id.errorText)
+        errorDetailsButton = findViewById(R.id.errorDetailsButton)
+        enhanceWarningText = findViewById(R.id.enhanceWarningText)
+        quickRoomValue = findViewById(R.id.quickRoomValue)
+        quickReplyValue = findViewById(R.id.quickReplyValue)
+        quickWakeValue = findViewById(R.id.quickWakeValue)
         transcriptText = findViewById(R.id.transcriptText)
         replyText = findViewById(R.id.replyText)
         continuationStatusText = findViewById(R.id.continuationStatusText)
-        ttsText = findViewById(R.id.ttsText)
 
-        testMcpSwitch = findViewById(R.id.testMcpSwitch)
-        testMcpUrlInput = findViewById(R.id.testMcpUrlInput)
-        testMcpStatusText = findViewById(R.id.testMcpStatusText)
-        setupTestMcpSettings()
-
-        haSummaryText = findViewById(R.id.haSummaryText)
-        haSettingsButton = findViewById(R.id.haSettingsButton)
-        haSettingsButton.setOnClickListener {
-            startActivity(Intent(this, HomeAssistantSettingsActivity::class.java))
+        findViewById<ImageButton>(R.id.settingsIconButton).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
         }
-        assistantSettingsButton = findViewById(R.id.assistantSettingsButton)
-        assistantSettingsButton.setOnClickListener {
-            startActivity(Intent(this, com.gigaedge.android.settings.SettingsActivity::class.java))
+        findViewById<View>(R.id.quickRoomRow).setOnClickListener {
+            startActivity(Intent(this, RoomSettingsActivity::class.java))
         }
-        diagnosticsButton = findViewById(R.id.diagnosticsButton)
-        diagnosticsButton.setOnClickListener {
-            startActivity(Intent(this, com.gigaedge.android.diagnostics.DiagnosticsActivity::class.java))
+        findViewById<View>(R.id.quickReplyRow).setOnClickListener {
+            startActivity(Intent(this, VoiceSettingsActivity::class.java))
         }
-        historyButton = findViewById(R.id.historyButton)
-        historyButton.setOnClickListener {
-            startActivity(Intent(this, com.gigaedge.android.history.CommandHistoryActivity::class.java))
+        findViewById<View>(R.id.quickWakeRow).setOnClickListener {
+            startActivity(Intent(this, WakeWordSettingsActivity::class.java))
         }
-        modelsButton = findViewById(R.id.modelsButton)
-        modelsButton.setOnClickListener {
-            startActivity(Intent(this, com.gigaedge.android.models.ModelsActivity::class.java))
+        findViewById<View>(R.id.historyLink).setOnClickListener {
+            startActivity(Intent(this, CommandHistoryActivity::class.java))
         }
-        updateHaSummary()
-
-        micStatusText = findViewById(R.id.micStatusText)
-        audioLevelBar = findViewById(R.id.audioLevelBar)
-        audioMetricsText = findViewById(R.id.audioMetricsText)
-        recordButton = findViewById(R.id.recordButton)
-        toneStatusText = findViewById(R.id.toneStatusText)
-        playToneButton = findViewById(R.id.playToneButton)
-
-        audioController = AudioProbeController(audioListener)
+        primaryActionButton.setOnClickListener {
+            when (state) {
+                ShellState.IDLE, ShellState.ERROR -> onStartClick()
+                ShellState.RUNNING, ShellState.PAUSED -> onStopClick()
+                ShellState.LOADING -> Unit
+            }
+        }
+        errorDetailsButton.setOnClickListener { showErrorDetails() }
+        BottomNavHelper.bind(this, BottomNavHelper.Tab.ASSISTANT)
 
         if (savedInstanceState != null) {
             errorMessage = savedInstanceState.getString(ERROR_KEY)
             if (errorMessage != null) {
                 state = ShellState.ERROR
-                modelText.setText(R.string.model_error)
             }
         }
-
-        startButton.setOnClickListener { onStartClick() }
-        stopButton.setOnClickListener { onStopClick() }
-        recordButton.setOnClickListener { onRecordButtonClick() }
-        playToneButton.setOnClickListener { onPlayToneClick() }
-
         engineLevelText.text = getString(R.string.mic_level_format, 0)
-        render()
+        applySnapshot(AssistantService.Snapshot(phase = if (state == ShellState.ERROR) AssistantService.Phase.ERROR else AssistantService.Phase.IDLE, error = errorMessage))
     }
 
     override fun onStart() {
         super.onStart()
         if (!serviceBound) {
-            val intent = Intent(this, AssistantService::class.java)
             try {
-                serviceBound = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+                serviceBound = bindService(
+                    Intent(this, AssistantService::class.java),
+                    serviceConnection,
+                    Context.BIND_AUTO_CREATE
+                )
             } catch (error: Exception) {
                 serviceBound = false
                 showLocalError(error.message ?: error.javaClass.simpleName)
@@ -287,10 +171,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Настройки могли измениться на экране Home Assistant — перечитываем их из prefs.
-        reloadTestMcpFields()
-        updateHaSummary()
-        if (::compactStatusText.isInitialized) updateCompactIndicator()
+        refreshFromSettings()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -308,14 +189,7 @@ class MainActivity : Activity() {
             serviceBound = false
             assistantService = null
         }
-        // Сервис продолжает работать в фоне; останавливается только диагностика этапа 5.
-        audioController.stopAll()
         super.onStop()
-    }
-
-    override fun onDestroy() {
-        audioController.shutdown()
-        super.onDestroy()
     }
 
     private fun applySnapshot(snapshot: AssistantService.Snapshot) {
@@ -328,27 +202,10 @@ class MainActivity : Activity() {
         }
         errorMessage = snapshot.error
 
-        modelText.setText(
-            when (state) {
-                ShellState.IDLE -> R.string.model_idle
-                ShellState.LOADING -> R.string.model_loading
-                ShellState.RUNNING, ShellState.PAUSED -> R.string.model_ready
-                ShellState.ERROR -> R.string.model_error
-            }
-        )
-        wakeText.setText(
-            when {
-                state == ShellState.RUNNING && snapshot.wakeDetected -> R.string.wake_detected
-                state == ShellState.RUNNING || state == ShellState.LOADING -> R.string.wake_waiting
-                else -> R.string.wake_idle
-            }
-        )
-        transcriptText.text = snapshot.transcript?.let {
-            getString(R.string.transcript_format, it)
-        } ?: getString(R.string.transcript_empty)
-        replyText.text = snapshot.reply?.let {
-            getString(R.string.reply_format, it)
-        } ?: getString(R.string.reply_empty)
+        transcriptText.text = snapshot.transcript?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.activity_command_empty)
+        replyText.text = snapshot.reply?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.activity_reply_empty)
         val remaining = snapshot.continuationRemainingSeconds
         if (remaining != null) {
             continuationStatusText.text = getString(R.string.continuation_status_format, remaining)
@@ -357,43 +214,78 @@ class MainActivity : Activity() {
             continuationStatusText.text = ""
             continuationStatusText.visibility = View.GONE
         }
-        ttsText.text = when (snapshot.ttsPhase) {
-            AssistantService.TtsPhase.IDLE -> getString(R.string.tts_idle)
-            AssistantService.TtsPhase.PLAYING -> getString(R.string.tts_playing, snapshot.ttsRate)
-            AssistantService.TtsPhase.DONE -> getString(R.string.tts_done)
-        }
         engineLevelBar.progress = snapshot.micLevel
         engineLevelText.text = getString(R.string.mic_level_format, snapshot.micLevel)
         lastEnhanceState = snapshot.enhanceState
-        updateCompactIndicator()
+        updateEnhanceWarning()
         render()
     }
 
-    private fun updateCompactIndicator() {
-        val serviceActive = state == ShellState.LOADING ||
-            state == ShellState.RUNNING ||
-            state == ShellState.PAUSED
-        val active = if (serviceActive) assistantService?.activeSettingsSnapshot() else null
-        val settings = active ?: AssistantSettingsRepository.load(this)
-        val modeLabel = getString(
-            when (settings.replyOutputMode) {
+    private fun refreshFromSettings() {
+        if (!::quickRoomValue.isInitialized) return
+        updateQuickValues()
+        updateEnhanceWarning()
+        updateIntegrationStatus()
+    }
+
+    private fun updateQuickValues() {
+        val active = isActiveState()
+        val settings = if (active) assistantService?.activeSettingsSnapshot() else null
+        val s = settings ?: AssistantSettingsRepository.load(this)
+        quickRoomValue.text = s.roomName?.takeIf { it.isNotBlank() } ?: getString(R.string.quick_room_none)
+        quickReplyValue.setText(
+            when (s.replyOutputMode) {
                 ReplyOutputMode.VOICE -> R.string.reply_mode_voice_short
                 ReplyOutputMode.BEEP -> R.string.reply_mode_beep_short
                 ReplyOutputMode.SILENT -> R.string.reply_mode_silent_short
             }
         )
-        val roomLabel = settings.roomName?.takeIf { it.isNotBlank() }
-            ?: getString(R.string.main_compact_room_none)
-        val noiseLabel = getString(
-            if (settings.noiseSuppressionEnabled) R.string.main_compact_on
-            else R.string.main_compact_off
-        )
-        compactStatusText.text = getString(
-            R.string.main_compact_status,
-            modeLabel,
-            roomLabel,
-            noiseLabel,
-        )
+        quickWakeValue.text = getString(R.string.quick_wake_format, wakePresetLabel(s.wakeSensitivity))
+    }
+
+    private fun wakePresetLabel(preset: WakeSensitivityPreset): String = getString(
+        when (preset) {
+            WakeSensitivityPreset.LOW -> R.string.preset_low_short
+            WakeSensitivityPreset.NORMAL -> R.string.preset_normal_short
+            WakeSensitivityPreset.HIGH -> R.string.preset_high_short
+        }
+    )
+
+    private fun updateIntegrationStatus() {
+        val phase = assistantService?.currentSnapshot()?.phase
+        val info = parseIntegrationInfo(assistantService?.integrationInfo().orEmpty())
+        val mode = info?.optString("mode").orEmpty()
+        val connected = info?.optBoolean("connected", false) ?: false
+        val haEnabled = HomeAssistantSettings.isEnabled(this)
+        val testEnabled = TestMcpSettings.isEnabled(this)
+        val text = when {
+            haEnabled -> when {
+                phase == AssistantService.Phase.RUNNING && mode == "ha" && connected ->
+                    getString(R.string.integration_ha_on)
+                phase == AssistantService.Phase.ERROR -> getString(R.string.integration_ha_error)
+                else -> getString(R.string.integration_ha_off)
+            }
+            testEnabled -> when {
+                phase == AssistantService.Phase.RUNNING && mode == "test_mcp" && connected ->
+                    getString(R.string.integration_test_mcp_on)
+                phase == AssistantService.Phase.ERROR -> getString(R.string.integration_test_mcp_error)
+                else -> getString(R.string.integration_test_mcp_off)
+            }
+            else -> getString(R.string.integration_local)
+        }
+        integrationText.text = text
+    }
+
+    private fun parseIntegrationInfo(json: String): JSONObject? {
+        if (json.isBlank()) return null
+        return try {
+            JSONObject(json)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun updateEnhanceWarning() {
         val enhance = assistantService?.currentEnhanceState() ?: lastEnhanceState
         if (enhance?.fallbackActive == true) {
             enhanceWarningText.text = EnhanceTexts.warning(this, enhance)
@@ -405,98 +297,31 @@ class MainActivity : Activity() {
     }
 
     private fun showLocalError(message: String) {
-        applySnapshot(
-            AssistantService.Snapshot(
-                phase = AssistantService.Phase.ERROR,
-                error = message
-            )
-        )
+        applySnapshot(AssistantService.Snapshot(phase = AssistantService.Phase.ERROR, error = message))
     }
 
-    private fun setupTestMcpSettings() {
-        reloadTestMcpFields()
-        testMcpSwitch.setOnCheckedChangeListener { _, _ -> saveTestMcpSettings() }
-        testMcpUrlInput.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) { saveTestMcpSettings() }
-        })
-    }
-
-    private fun reloadTestMcpFields() {
-        if (!::testMcpSwitch.isInitialized) return
-        loadingTestMcpFields = true
-        testMcpSwitch.isChecked = TestMcpSettings.isEnabled(this)
-        val savedUrl = TestMcpSettings.url(this)
-        testMcpUrlInput.setText(savedUrl.ifEmpty { TestMcpSettings.DEFAULT_URL })
-        loadingTestMcpFields = false
-        updateTestMcpStatus()
-    }
-
-    private fun saveTestMcpSettings() {
-        if (loadingTestMcpFields) return
-        val enabled = testMcpSwitch.isChecked
-        if (enabled && HomeAssistantSettings.isEnabled(this)) {
-            // Test MCP и настоящий Home Assistant не должны быть включены одновременно.
-            HomeAssistantSettings.disable(this)
-        }
-        TestMcpSettings.save(this, enabled, testMcpUrlInput.text.toString())
-        updateTestMcpStatus()
-        updateHaSummary()
-    }
-
-    private fun updateHaSummary() {
-        if (!::haSummaryText.isInitialized) return
-        val enabled = HomeAssistantSettings.isEnabled(this)
-        val url = HomeAssistantSettings.displayUrl(this)
-        val missingToken = enabled && !HomeAssistantSettings.hasToken(this)
-        val badUrl = enabled && !HomeAssistantSettings.isHttpUrl(url)
-        val text = when {
-            !enabled -> getString(R.string.ha_summary_off)
-            missingToken -> getString(R.string.ha_summary_no_token)
-            badUrl -> getString(R.string.ha_summary_bad_url)
-            else -> getString(R.string.ha_summary_on, url)
-        }
-        haSummaryText.text = text
-        haSummaryText.setTextColor(
-            getColor(if (missingToken || badUrl) R.color.status_error else R.color.on_surface_secondary)
-        )
-    }
-
-    private fun updateTestMcpStatus() {
-        val enabled = testMcpSwitch.isChecked
-        val url = testMcpUrlInput.text.toString().trim()
-        when {
-            !enabled -> {
-                testMcpStatusText.setText(R.string.test_mcp_status_off)
-                testMcpStatusText.setTextColor(getColor(R.color.on_surface_secondary))
-            }
-            !TestMcpSettings.isHttpUrl(url) -> {
-                testMcpStatusText.setText(R.string.test_mcp_status_bad_url)
-                testMcpStatusText.setTextColor(getColor(R.color.status_error))
-            }
-            else -> {
-                testMcpStatusText.text = getString(R.string.test_mcp_status_on, url)
-                testMcpStatusText.setTextColor(getColor(R.color.on_surface))
-            }
-        }
+    private fun showErrorDetails() {
+        val message = errorMessage?.takeIf { it.isNotBlank() } ?: return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.error_details_title)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     private fun onStartClick() {
         if (state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED) return
-        saveTestMcpSettings()
-        if (testMcpSwitch.isChecked) {
-            val url = testMcpUrlInput.text.toString().trim()
-            if (!TestMcpSettings.isHttpUrl(url)) {
-                showLocalError(getString(R.string.test_mcp_error_url))
-                return
-            }
+        val testUrl = TestMcpSettings.enabledUrl(this)
+        val haEnabled = HomeAssistantSettings.isEnabled(this)
+        if (testUrl.isNotEmpty() && haEnabled) {
+            showLocalError(getString(R.string.mcp_modes_conflict))
+            return
         }
-        if (HomeAssistantSettings.isEnabled(this)) {
-            if (testMcpSwitch.isChecked) {
-                showLocalError(getString(R.string.mcp_modes_conflict))
-                return
-            }
+        if (testUrl.isNotEmpty() && !TestMcpSettings.isHttpUrl(testUrl)) {
+            showLocalError(getString(R.string.test_mcp_error_url))
+            return
+        }
+        if (haEnabled) {
             if (!HomeAssistantSettings.isHttpUrl(HomeAssistantSettings.displayUrl(this))) {
                 showLocalError(getString(R.string.ha_error_url))
                 return
@@ -506,21 +331,16 @@ class MainActivity : Activity() {
                 return
             }
         }
-        if (audioController.isRecording || audioController.isTonePlaying) {
-            audioController.stopAll()
-        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             ensureNotificationPermissionThenStart()
             return
         }
-        requestMicPermission(PendingAction.START_ENGINE)
+        requestMicPermissionForStart()
     }
 
     private fun onStopClick() {
         val assistant = assistantService
         if (assistant == null) {
-            // Сервис ещё не привязан (например, локальная ошибка разрешения) — просто
-            // сбрасываем UI; если сервис всё же запущен, попробуем послать ему Stop.
             if (state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED) {
                 try {
                     startService(
@@ -544,7 +364,6 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingAction = PendingAction.START_ENGINE
             AlertDialog.Builder(this)
                 .setTitle(R.string.notification_permission_title)
                 .setMessage(R.string.notification_permission_rationale)
@@ -555,20 +374,17 @@ class MainActivity : Activity() {
                     )
                 }
                 .setNegativeButton(android.R.string.cancel) { _, _ ->
-                    pendingAction = null
                     showLocalError(getString(R.string.notification_permission_denied))
                 }
                 .show()
             return
         }
-        pendingAction = null
         startAssistantService()
     }
 
     private fun startAssistantService() {
         applySnapshot(AssistantService.Snapshot(phase = AssistantService.Phase.LOADING))
-        val intent = Intent(this, AssistantService::class.java)
-            .setAction(AssistantService.ACTION_START)
+        val intent = Intent(this, AssistantService::class.java).setAction(AssistantService.ACTION_START)
         try {
             startForegroundService(intent)
         } catch (error: Exception) {
@@ -582,111 +398,91 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        val isError = state == ShellState.ERROR
+        val (statusRes, dotColor, modelRes) = when (state) {
+            ShellState.IDLE -> Triple(R.string.status_stopped, R.color.status_idle, R.string.model_state_idle)
+            ShellState.LOADING -> Triple(R.string.status_loading_short, R.color.accent, R.string.model_state_loading)
+            ShellState.RUNNING -> Triple(R.string.status_listening, R.color.status_running, R.string.model_state_ready)
+            ShellState.PAUSED -> Triple(R.string.status_paused_short, R.color.status_warning, R.string.model_state_ready)
+            ShellState.ERROR -> Triple(R.string.status_error_short, R.color.status_error, R.string.model_state_error)
+        }
+        statusText.setText(statusRes)
+        statusDot.backgroundTintList = ColorStateList.valueOf(getColor(dotColor))
+        modelModeText.setText(modelRes)
+        statusProgress.visibility = if (state == ShellState.LOADING) View.VISIBLE else View.GONE
+        pausedHintText.visibility = if (state == ShellState.PAUSED) View.VISIBLE else View.GONE
+        levelRow.visibility = if (state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
 
-        statusText.setText(
-            when (state) {
-                ShellState.IDLE -> R.string.state_idle
-                ShellState.LOADING -> R.string.state_loading
-                ShellState.RUNNING -> R.string.state_running
-                ShellState.PAUSED -> R.string.state_paused
-                ShellState.ERROR -> R.string.state_error
-            }
-        )
-        statusDot.backgroundTintList = ColorStateList.valueOf(
-            getColor(
-                when (state) {
-                    ShellState.IDLE -> R.color.status_idle
-                    ShellState.LOADING -> R.color.status_running
-                    ShellState.RUNNING -> R.color.status_running
-                    ShellState.PAUSED -> R.color.status_running
-                    ShellState.ERROR -> R.color.status_error
-                }
-            )
-        )
-
-        if (isError) {
-            errorText.text = getString(R.string.error_detail, errorMessage ?: getString(R.string.error_unknown))
+        val hasError = state == ShellState.ERROR && !errorMessage.isNullOrBlank()
+        if (hasError) {
+            errorText.text = errorMessage
             errorText.visibility = View.VISIBLE
+            errorDetailsButton.visibility = View.VISIBLE
         } else {
             errorText.text = ""
             errorText.visibility = View.GONE
+            errorDetailsButton.visibility = View.GONE
         }
 
-        updateControls()
-    }
-
-    private fun updateControls() {
-        val engineActive = state == ShellState.LOADING ||
-            state == ShellState.RUNNING ||
-            state == ShellState.PAUSED
-
-        startButton.isEnabled = state == ShellState.IDLE || state == ShellState.ERROR
-        stopButton.isEnabled = engineActive || state == ShellState.ERROR
-
-        // Настройки Test MCP применяются при следующем запуске движка; на ходу не меняются.
-        testMcpSwitch.isEnabled = !engineActive
-        testMcpUrlInput.isEnabled = !engineActive
-        updateTestMcpStatus()
-
-        val probeEnabled = state == ShellState.IDLE
-        recordButton.isEnabled = probeEnabled && !audioController.isTonePlaying
-        playToneButton.isEnabled = probeEnabled && !audioController.isRecording && !audioController.isTonePlaying
-        recordButton.text = getString(
-            if (audioController.isRecording) R.string.action_stop_recording
-            else R.string.action_start_recording
-        )
-    }
-
-    private fun onRecordButtonClick() {
-        if (state != ShellState.IDLE) return
-        if (audioController.isRecording) {
-            audioController.stopRecording()
-        } else {
-            requestMicPermission(PendingAction.START_PROBE)
+        when (state) {
+            ShellState.IDLE, ShellState.ERROR -> {
+                primaryActionButton.isEnabled = true
+                primaryActionButton.setText(if (state == ShellState.ERROR) R.string.primary_action_retry else R.string.primary_action_start)
+                setPrimaryIcon(R.drawable.ic_play)
+            }
+            ShellState.LOADING -> {
+                primaryActionButton.isEnabled = false
+                primaryActionButton.setText(R.string.primary_action_loading)
+                setPrimaryIcon(0)
+            }
+            ShellState.RUNNING, ShellState.PAUSED -> {
+                primaryActionButton.isEnabled = true
+                primaryActionButton.setText(R.string.primary_action_stop)
+                setPrimaryIcon(R.drawable.ic_stop)
+            }
         }
+        updateQuickValues()
+        updateIntegrationStatus()
+        updateEnhanceWarning()
     }
 
-    private enum class PendingAction { START_ENGINE, START_PROBE }
-
-    private var pendingAction: PendingAction? = null
-
-    private fun requestMicPermission(action: PendingAction) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            performPending(action)
+    private fun setPrimaryIcon(iconRes: Int) {
+        if (iconRes == 0) {
+            primaryActionButton.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
             return
         }
+        primaryActionButton.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0)
+        primaryActionButton.compoundDrawablePadding = (8 * resources.displayMetrics.density).toInt()
+        primaryActionButton.compoundDrawableTintList = ColorStateList.valueOf(getColor(R.color.on_surface))
+    }
 
-        pendingAction = action
+    private fun isActiveState(): Boolean =
+        state == ShellState.LOADING || state == ShellState.RUNNING || state == ShellState.PAUSED
+
+    private fun requestMicPermissionForStart() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            ensureNotificationPermissionThenStart()
+            return
+        }
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val requestedBefore = prefs.getBoolean(KEY_MIC_REQUESTED, false)
         val shouldShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
-
         if (requestedBefore && !shouldShowRationale) {
             showMicPermissionSettingsDialog()
             return
         }
-
         AlertDialog.Builder(this)
             .setTitle(R.string.mic_permission_title)
             .setMessage(R.string.mic_permission_rationale)
             .setPositiveButton(R.string.mic_permission_continue) { _, _ ->
                 prefs.edit().putBoolean(KEY_MIC_REQUESTED, true).apply()
-                requestPermissions(
-                    arrayOf(Manifest.permission.RECORD_AUDIO),
-                    REQUEST_CODE_RECORD_AUDIO
-                )
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_CODE_RECORD_AUDIO)
             }
             .setNegativeButton(R.string.mic_permission_cancel, null)
             .show()
-    }
-
-    private fun performPending(action: PendingAction) {
-        pendingAction = null
-        when (action) {
-            PendingAction.START_ENGINE -> ensureNotificationPermissionThenStart()
-            PendingAction.START_PROBE -> audioController.startRecording()
-        }
     }
 
     private fun showMicPermissionSettingsDialog() {
@@ -701,7 +497,7 @@ class MainActivity : Activity() {
                 try {
                     startActivity(intent)
                 } catch (_: ActivityNotFoundException) {
-                    showMicError(getString(R.string.mic_error_settings_unavailable))
+                    showLocalError(getString(R.string.mic_error_settings_unavailable))
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -716,35 +512,17 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
             REQUEST_CODE_RECORD_AUDIO -> {
-                val granted = grantResults.isNotEmpty() &&
-                    grantResults[0] == PackageManager.PERMISSION_GRANTED
-                val action = pendingAction
-                pendingAction = null
+                val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
                 if (granted) {
-                    when (action) {
-                        PendingAction.START_ENGINE -> ensureNotificationPermissionThenStart()
-                        PendingAction.START_PROBE -> audioController.startRecording()
-                        null -> Unit
-                    }
+                    ensureNotificationPermissionThenStart()
                 } else {
-                    micStatusText.setTextColor(getColor(R.color.status_error))
-                    micStatusText.setText(R.string.mic_permission_denied)
-                    if (action == PendingAction.START_ENGINE) {
-                        showLocalError(getString(R.string.mic_permission_denied))
-                    } else {
-                        updateControls()
-                    }
+                    showLocalError(getString(R.string.mic_permission_denied))
                 }
             }
             REQUEST_CODE_NOTIFICATIONS -> {
-                val granted = grantResults.isNotEmpty() &&
-                    grantResults[0] == PackageManager.PERMISSION_GRANTED
-                val action = pendingAction
-                pendingAction = null
+                val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
                 if (granted) {
-                    if (action == PendingAction.START_ENGINE) {
-                        startAssistantService()
-                    }
+                    startAssistantService()
                 } else {
                     showLocalError(getString(R.string.notification_permission_denied))
                 }
@@ -752,31 +530,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun onPlayToneClick() {
-        if (state != ShellState.IDLE) return
-        if (audioController.isRecording || audioController.isTonePlaying) return
-
-        toneStatusText.setTextColor(getColor(R.color.on_surface))
-        toneStatusText.setText(R.string.tone_status_preparing)
-        if (!audioController.playTestTone()) {
-            toneStatusText.setText(R.string.tone_status_idle)
-        }
-        updateControls()
-    }
-
-    private fun showMicError(message: String?) {
-        micStatusText.setTextColor(getColor(R.color.status_error))
-        micStatusText.text = if (message.isNullOrBlank()) {
-            getString(R.string.mic_error_init)
-        } else {
-            getString(R.string.mic_error_format, message)
-        }
-        updateControls()
-    }
-
     companion object {
         private const val ERROR_KEY = "shell_error"
-
         private const val PREFS_NAME = "audio_probe_prefs"
         private const val KEY_MIC_REQUESTED = "mic_permission_requested"
         private const val REQUEST_CODE_RECORD_AUDIO = 1001

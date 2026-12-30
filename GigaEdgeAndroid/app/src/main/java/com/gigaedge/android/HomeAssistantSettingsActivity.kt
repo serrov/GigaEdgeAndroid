@@ -13,8 +13,9 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
+import android.widget.Switch
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,18 +32,23 @@ import org.json.JSONObject
  */
 class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
 
-    private lateinit var haConnectSwitch: CheckBox
+    private lateinit var haConnectSwitch: Switch
     private lateinit var haUrlInput: EditText
     private lateinit var haTokenInput: EditText
     private lateinit var haTokenStateText: TextView
+    private lateinit var haStatusIcon: ImageView
     private lateinit var haTestButton: Button
     private lateinit var haSaveButton: Button
     private lateinit var haDisconnectButton: Button
-    private lateinit var haBackButton: Button
     private lateinit var haActionStatusText: TextView
     private lateinit var haConnectionText: TextView
+    private lateinit var haToolsToggle: View
+    private lateinit var haToolsChevron: ImageView
+    private lateinit var haToolsContainer: View
+    private lateinit var haToolsTitleText: TextView
     private lateinit var haToolsText: TextView
     private lateinit var haEntitiesText: TextView
+    private var toolsExpanded = false
 
     private var assistantService: AssistantService? = null
     private var serviceBound = false
@@ -79,19 +85,26 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
         // Токен не должен попадать в скриншоты и недавние приложения.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(R.layout.activity_ha_settings)
+        ScreenHeaderHelper.bind(this, R.string.ha_title)
 
         haConnectSwitch = findViewById(R.id.haConnectSwitch)
         haUrlInput = findViewById(R.id.haUrlInput)
         haTokenInput = findViewById(R.id.haTokenInput)
         haTokenStateText = findViewById(R.id.haTokenStateText)
+        haStatusIcon = findViewById(R.id.haStatusIcon)
         haTestButton = findViewById(R.id.haTestButton)
         haSaveButton = findViewById(R.id.haSaveButton)
         haDisconnectButton = findViewById(R.id.haDisconnectButton)
-        haBackButton = findViewById(R.id.haBackButton)
         haActionStatusText = findViewById(R.id.haActionStatusText)
         haConnectionText = findViewById(R.id.haConnectionText)
+        haToolsToggle = findViewById(R.id.haToolsToggle)
+        haToolsChevron = findViewById(R.id.haToolsChevron)
+        haToolsContainer = findViewById(R.id.haToolsContainer)
+        haToolsTitleText = findViewById(R.id.haToolsTitleText)
         haToolsText = findViewById(R.id.haToolsText)
         haEntitiesText = findViewById(R.id.haEntitiesText)
+        haToolsToggle.setOnClickListener { setToolsExpanded(!toolsExpanded) }
+        setToolsExpanded(false)
 
         // Поле токена не сохраняется/восстанавливается системой (поворот экрана и т. п.).
         haTokenInput.setSaveEnabled(false)
@@ -104,7 +117,6 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
         haTestButton.setOnClickListener { testConnection() }
         haSaveButton.setOnClickListener { saveSettings() }
         haDisconnectButton.setOnClickListener { disconnectIntegration() }
-        haBackButton.setOnClickListener { finish() }
 
         refreshConnectionState()
     }
@@ -360,12 +372,18 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
 
     private fun updateTokenState() {
         if (HomeAssistantSettings.hasToken(this)) {
-            haTokenStateText.setText(R.string.ha_token_state_saved)
+            haTokenStateText.setText(R.string.ha_token_state_saved_short)
             haTokenStateText.setTextColor(getColor(R.color.status_running))
         } else {
-            haTokenStateText.setText(R.string.ha_token_state_none)
+            haTokenStateText.setText(R.string.ha_token_state_none_short)
             haTokenStateText.setTextColor(getColor(R.color.on_surface_secondary))
         }
+    }
+
+    private fun setToolsExpanded(expanded: Boolean) {
+        toolsExpanded = expanded
+        haToolsContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        haToolsChevron.rotation = if (expanded) 90f else 0f
     }
 
     private fun showActionStatus(message: String, error: Boolean) {
@@ -387,47 +405,56 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
 
         val connectionText = when {
             phase == null || phase == AssistantService.Phase.IDLE -> {
-                if (enabled) getString(R.string.ha_conn_idle_on) else getString(R.string.ha_conn_off)
+                if (enabled) getString(R.string.ha_status_idle_on) else getString(R.string.ha_status_off)
             }
             phase == AssistantService.Phase.ERROR -> {
-                getString(
-                    R.string.ha_conn_error,
-                    snapshot?.error?.takeIf { it.isNotBlank() } ?: getString(R.string.error_unknown)
-                )
+                val error = snapshot?.error?.trim()?.takeIf { it.isNotEmpty() }
+                if (error != null) {
+                    getString(R.string.ha_status_error) + ": " + error.take(120)
+                } else {
+                    getString(R.string.ha_status_error)
+                }
             }
             phase == AssistantService.Phase.LOADING -> {
-                if (enabled) getString(R.string.ha_conn_loading) else getString(R.string.ha_engine_loading)
+                if (enabled) getString(R.string.ha_status_loading) else getString(R.string.ha_engine_loading)
             }
             mode == "ha" && connected -> {
                 val server = info?.optString("server").orEmpty().ifBlank { "Home Assistant" }
-                val version = info?.optString("version").orEmpty()
-                val serverLabel = if (version.isBlank()) server else "$server $version"
-                val protocol = info?.optString("protocol").orEmpty().ifBlank { "?" }
-                getString(R.string.ha_conn_connected, endpoint, serverLabel, protocol)
+                getString(R.string.ha_status_connected, endpoint, server)
             }
-            mode == "test_mcp" -> getString(R.string.ha_conn_test_mcp, endpoint)
-            mode == "local" -> getString(R.string.ha_conn_local)
-            else -> if (enabled) getString(R.string.ha_conn_loading) else getString(R.string.ha_engine_listening)
+            mode == "test_mcp" -> getString(R.string.ha_status_test_mcp)
+            mode == "local" -> getString(R.string.ha_status_local)
+            else -> if (enabled) getString(R.string.ha_status_idle_on) else getString(R.string.ha_status_off)
         }
         haConnectionText.text = connectionText
-        haConnectionText.setTextColor(
-            getColor(
-                when {
-                    phase == AssistantService.Phase.ERROR -> R.color.status_error
-                    mode == "ha" && connected -> R.color.status_running
-                    else -> R.color.on_surface
-                }
-            )
+        val statusColorRes = when {
+            phase == AssistantService.Phase.ERROR -> R.color.status_error
+            mode == "ha" && connected -> R.color.status_running
+            phase == AssistantService.Phase.LOADING -> R.color.accent
+            else -> R.color.on_surface
+        }
+        haConnectionText.setTextColor(getColor(statusColorRes))
+        haStatusIcon.setImageResource(
+            when {
+                phase == AssistantService.Phase.ERROR -> R.drawable.ic_error
+                mode == "ha" && connected -> R.drawable.ic_check_circle
+                else -> R.drawable.ic_hub
+            }
         )
+        haStatusIcon.setColorFilter(getColor(statusColorRes))
 
         val tools = info?.optJSONArray("tools")?.let { array -> stringList(array) }.orEmpty()
+        val entities = info?.optJSONArray("entities")?.let { array -> stringList(array) }.orEmpty()
+        haToolsTitleText.text = if (tools.isNotEmpty() || entities.isNotEmpty()) {
+            getString(R.string.ha_tools_section_summary, tools.size, entities.size)
+        } else {
+            getString(R.string.ha_tools_section_title)
+        }
         haToolsText.text = when {
             tools.isNotEmpty() -> getString(R.string.ha_tools_list, tools.size, tools.joinToString(", "))
             mode == "ha" && connected -> getString(R.string.ha_tools_pending)
             else -> getString(R.string.ha_tools_empty)
         }
-
-        val entities = info?.optJSONArray("entities")?.let { array -> stringList(array) }.orEmpty()
         haEntitiesText.text = when {
             entities.isNotEmpty() -> getString(
                 R.string.ha_entities_list,

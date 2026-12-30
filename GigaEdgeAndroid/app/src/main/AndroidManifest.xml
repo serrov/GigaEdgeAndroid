@@ -47,6 +47,42 @@
             android:label="@string/assistant_settings_title" />
 
         <activity
+            android:name=".settings.VoiceSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_row_voice" />
+
+        <activity
+            android:name=".settings.AudioSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_row_audio" />
+
+        <activity
+            android:name=".settings.WakeWordSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_row_wake" />
+
+        <activity
+            android:name=".settings.DialogSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_row_dialog" />
+
+        <activity
+            android:name=".settings.RoomSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_row_room" />
+
+        <activity
+            android:name=".settings.TestMcpSettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_row_test_mcp"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".settings.AboutActivity"
+            android:exported="false"
+            android:label="@string/about_title" />
+
+        <activity
             android:name=".diagnostics.DiagnosticsActivity"
             android:exported="false"
             android:label="@string/diagnostics_title" />

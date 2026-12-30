@@ -112,6 +112,38 @@ Android-приложение (arm64-v8a, Android 13+; тестировалось
 - Ограничения: 2 warm-up чанка (~100 мс) после включения/смены features; при перегрузке — bypass без автоповтора до изменения
   настроек/перезапуска; акустические тесты 20 фраз/сценарий и 30–60-минутный soak не завершены.
 
+### UI/UX-редизайн (3 вкладки, настройки-хаб)
+
+- Верхний уровень: `MainActivity` («Ассистент»), `DiagnosticsActivity` («Диагностика»), `settings.SettingsActivity`
+  («Настройки») с общей нижней панелью `view_bottom_nav.xml` / `BottomNavHelper` (стандартные View, без AndroidX).
+- `MainActivity` компактный: header с `settingsIconButton`, карточка статуса с одной `primaryActionButton`
+  (`Запустить`/`Остановить`/`Загрузка…`/`Повторить`), `modelModeText`, `integrationText`, `engineLevelBar`,
+  быстрые строки `quickRoomRow`/`quickReplyRow`/`quickWakeRow` → `RoomSettingsActivity`/`VoiceSettingsActivity`/
+  `WakeWordSettingsActivity`, карточка последней активности (`transcriptText`/`replyText`/`historyLink`).
+  Permission flow `RECORD_AUDIO`/`POST_NOTIFICATIONS` для запуска сервиса сохранён.
+- `settings.SettingsActivity` — хаб из трёх групп (`settingsBehaviorGroup`, `settingsConnectionsGroup`,
+  `settingsSystemGroup`), строки добавляются `SettingsRowHelper` через `item_settings_row.xml`; подэкраны:
+  `VoiceSettingsActivity`, `AudioSettingsActivity`, `WakeWordSettingsActivity`, `DialogSettingsActivity`,
+  `RoomSettingsActivity`, `TestMcpSettingsActivity`, `AboutActivity` (все `exported=false` в manifest; общий
+  `view_screen_header.xml` + `ScreenHeaderHelper`). `AssistantBoundActivity` инкапсулирует bind/unbind
+  `AssistantService` и listener строго в `onStart`/`onStop`.
+- Home Assistant (`activity_ha_settings.xml`): короткий статус с `haStatusIcon`, `Switch` «Подключить Home Assistant»,
+  URL/токен, короткий статус токена и заметка о Keystore, кнопки «Проверить подключение»/«Сохранить»/«Отключить и
+  удалить токен», сворачиваемый блок `haToolsToggle`/`haToolsContainer` (по умолчанию свёрнут). Сохранены
+  `FLAG_SECURE`, password input без restore, Keystore, CA bundle, валидация URL/токена и MCP handshake-проверка.
+- Test MCP (`TestMcpSettingsActivity`): Switch, URL, inline-ошибка, сворачиваемая справка; ключи `test_mcp_prefs`,
+  default OFF, блокировка при активном сервисе и взаимоисключение с HA сохранены.
+- Diagnostics: `AudioProbeController` перенесён из MainActivity в `DiagnosticsActivity`; карточки `Микрофон`
+  (`micDetailsToggle`/`audioMetricsText`) и `Динамик`, блокировка при активном ассистенте, `stopAll()` в onStop и
+  `shutdown()` в onDestroy; системные метрики/график/латентность/экспорт сохранены.
+- History: opt-in/retention перенесены в `CommandHistoryActivity` (сворачиваемая строка `historySettingsToggle`);
+  ключи prefs и логика не изменены.
+- Ресурсы: `dimens.xml`, `status_warning`/`chip_background`, стиль `SettingsSectionHeader`, 20+ VectorDrawable 24×24;
+  удалены 76 неиспользуемых строк и `ic_warning.xml`. Ключи SharedPreferences, `applicationId`, подпись и
+  `versionCode/versionName` не менялись.
+- Проверки на POCO: см. `../PROGRESS.md` (раздел «UI/UX-редизайн») и `../logs/ui-redesign/summary.md`; не проверены
+  TalkBack, масштаб шрифта 1.3x, landscape всех подэкранов, Stop из уведомления и полный голосовой сценарий.
+
 ### AndroidManifest и permissions
 
 Добавлены только необходимые компоненты: `ModelsActivity` (exported=false), `ModelDownloadService`

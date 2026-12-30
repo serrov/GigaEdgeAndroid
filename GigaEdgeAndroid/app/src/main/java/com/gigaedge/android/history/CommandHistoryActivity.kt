@@ -17,8 +17,10 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import com.gigaedge.android.R
 import com.gigaedge.android.settings.AssistantSettings
@@ -52,6 +54,13 @@ class CommandHistoryActivity : Activity() {
     private lateinit var exportJsonButton: Button
     private lateinit var exportCsvButton: Button
     private lateinit var backButton: Button
+    private lateinit var historyEnableSwitch: Switch
+    private lateinit var historyRetentionSpinner: Spinner
+    private lateinit var historySettingsSummary: TextView
+    private lateinit var historySettingsPanel: View
+    private lateinit var historySettingsChevron: ImageView
+    private var loadingHistorySettings = false
+    private var historySettingsExpanded = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val repository by lazy { CommandHistoryRepository.getInstance(applicationContext) }
@@ -95,6 +104,45 @@ class CommandHistoryActivity : Activity() {
         exportJsonButton = findViewById(R.id.historyExportJsonButton)
         exportCsvButton = findViewById(R.id.historyExportCsvButton)
         backButton = findViewById(R.id.historyBackButton)
+        historyEnableSwitch = findViewById(R.id.historyEnableSwitch)
+        historyRetentionSpinner = findViewById(R.id.historyRetentionSpinner)
+        historySettingsSummary = findViewById(R.id.historySettingsSummary)
+        historySettingsPanel = findViewById(R.id.historySettingsPanel)
+        historySettingsChevron = findViewById(R.id.historySettingsChevron)
+
+        findViewById<View>(R.id.historySettingsToggle).setOnClickListener {
+            setHistorySettingsExpanded(!historySettingsExpanded)
+        }
+        setHistorySettingsExpanded(false)
+        historyEnableSwitch.setOnCheckedChangeListener { _, checked ->
+            if (loadingHistorySettings) return@setOnCheckedChangeListener
+            val current = AssistantSettingsRepository.load(this).commandHistoryEnabled
+            when {
+                checked && !current -> {
+                    val days = selectedRetentionDays()
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.settings_history_enable_title)
+                        .setMessage(getString(R.string.settings_history_enable_message, days))
+                        .setPositiveButton(R.string.settings_history_enable_confirm) { _, _ -> saveHistoryEnabled(true) }
+                        .setNegativeButton(R.string.settings_history_cancel) { _, _ -> renderHistorySettings() }
+                        .setOnCancelListener { renderHistorySettings() }
+                        .show()
+                }
+                !checked && current -> saveHistoryEnabled(false)
+                else -> renderHistorySettings()
+            }
+        }
+        historyRetentionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (loadingHistorySettings) return
+                val days = RETENTION_DAYS.getOrElse(position) { 7 }
+                if (days != AssistantSettingsRepository.load(this@CommandHistoryActivity).commandHistoryRetentionDays) {
+                    saveHistoryRetention(days)
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
 
         listView.emptyView = emptyText
         listView.adapter = adapter
@@ -104,6 +152,7 @@ class CommandHistoryActivity : Activity() {
         }
 
         setupSpinners()
+        renderHistorySettings()
         refreshButton.setOnClickListener { loadHistory() }
         clearAllButton.setOnClickListener { confirmClearAll() }
         exportJsonButton.setOnClickListener { showExportPreview(ExportFormat.JSON) }
@@ -113,7 +162,83 @@ class CommandHistoryActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        renderHistorySettings()
         loadHistory()
+    }
+
+    private fun setHistorySettingsExpanded(expanded: Boolean) {
+        historySettingsExpanded = expanded
+        historySettingsPanel.visibility = if (expanded) View.VISIBLE else View.GONE
+        historySettingsChevron.rotation = if (expanded) 90f else 0f
+    }
+
+    private fun renderHistorySettings() {
+        val settings = AssistantSettingsRepository.load(this)
+        loadingHistorySettings = true
+        historyEnableSwitch.isChecked = settings.commandHistoryEnabled
+        val labels = RETENTION_DAYS.map { days ->
+            getString(
+                when (days) {
+                    1 -> R.string.settings_history_retention_1
+                    30 -> R.string.settings_history_retention_30
+                    else -> R.string.settings_history_retention_7
+                }
+            )
+        }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        historyRetentionSpinner.adapter = adapter
+        val index = RETENTION_DAYS.indexOf(settings.commandHistoryRetentionDays)
+            .takeIf { it >= 0 } ?: RETENTION_DAYS.indexOf(7)
+        historyRetentionSpinner.setSelection(index, false)
+        historySettingsSummary.text = if (settings.commandHistoryEnabled) {
+            getString(R.string.history_settings_summary_on, settings.commandHistoryRetentionDays)
+        } else {
+            getString(R.string.history_settings_summary_off)
+        }
+        loadingHistorySettings = false
+    }
+
+    private fun selectedRetentionDays(): Int {
+        val position = historyRetentionSpinner.selectedItemPosition
+        return RETENTION_DAYS.getOrElse(position) { 7 }
+    }
+
+    private fun saveHistoryEnabled(enabled: Boolean) {
+        val settings = AssistantSettingsRepository.load(this)
+        val updated = settings.copy(commandHistoryEnabled = enabled)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            renderHistorySettings()
+            loadHistory()
+            if (enabled) repository.enforceRetentionAsync(updated.commandHistoryRetentionDays)
+        } catch (error: Exception) {
+            Log.e(TAG, "history setting save failed: ${error.javaClass.simpleName}")
+            renderHistorySettings()
+            statusText.text = getString(
+                R.string.settings_history_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun saveHistoryRetention(days: Int) {
+        val normalized = if (days in RETENTION_DAYS) days else 7
+        val settings = AssistantSettingsRepository.load(this)
+        val updated = settings.copy(commandHistoryRetentionDays = normalized)
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            renderHistorySettings()
+            loadHistory()
+            if (updated.commandHistoryEnabled) repository.enforceRetentionAsync(normalized)
+        } catch (error: Exception) {
+            Log.e(TAG, "history retention save failed: ${error.javaClass.simpleName}")
+            renderHistorySettings()
+            statusText.text = getString(
+                R.string.settings_history_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
     }
 
     override fun onDestroy() {
@@ -384,5 +509,6 @@ class CommandHistoryActivity : Activity() {
 
     companion object {
         private const val TAG = "GigaEdgeHistory"
+        private val RETENTION_DAYS = listOf(1, 7, 30)
     }
 }

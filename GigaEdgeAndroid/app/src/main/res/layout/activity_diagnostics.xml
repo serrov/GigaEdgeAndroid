@@ -1,182 +1,360 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true"
-    android:background="@color/surface">
+    android:background="@color/surface"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
 
-    <LinearLayout
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+        android:paddingStart="@dimen/screen_padding"
+        android:paddingTop="@dimen/screen_padding"
+        android:paddingEnd="@dimen/screen_padding"
+        android:paddingBottom="2dp"
+        android:text="@string/diagnostics_title"
+        android:textColor="@color/on_surface"
+        android:textSize="24sp"
+        android:textStyle="bold" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/diagnostics_title"
-            android:textColor="@color/on_surface"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="@dimen/screen_padding"
+        android:paddingEnd="@dimen/screen_padding"
+        android:paddingBottom="4dp"
+        android:text="@string/diagnostics_subtitle_short"
+        android:textColor="@color/on_surface_secondary"
+        android:textSize="13sp" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:lineSpacingExtra="2dp"
-            android:text="@string/diagnostics_subtitle"
-            android:textColor="@color/on_surface_secondary"
-            android:textSize="14sp" />
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="@drawable/status_card_background"
             android:orientation="vertical"
-            android:padding="20dp">
+            android:paddingStart="@dimen/screen_padding"
+            android:paddingTop="8dp"
+            android:paddingEnd="@dimen/screen_padding"
+            android:paddingBottom="@dimen/screen_padding">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/diagnostics_system_title"
+                android:text="@string/diagnostics_audio_title"
                 android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
-            <TextView
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/diagnostics_system_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical"
+                android:padding="@dimen/card_padding">
 
-            <TextView
-                android:id="@+id/systemMetricsText"
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="@dimen/row_icon_size"
+                        android:layout_height="@dimen/row_icon_size"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_mic"
+                        android:tint="@color/on_surface_secondary" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:text="@string/diagnostics_mic_title"
+                        android:textColor="@color/on_surface"
+                        android:textSize="16sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/micStatusText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/mic_status_idle"
+                    android:textColor="@color/on_surface"
+                    android:textSize="14sp" />
+
+                <ProgressBar
+                    android:id="@+id/audioLevelBar"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressBackgroundTint="@color/card_stroke"
+                    android:progressTint="@color/accent" />
+
+                <Button
+                    android:id="@+id/recordButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:minHeight="@dimen/primary_button_min_height"
+                    android:text="@string/action_start_recording"
+                    android:textAllCaps="false"
+                    android:textSize="15sp" />
+
+                <LinearLayout
+                    android:id="@+id/micDetailsToggle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="?android:attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="@dimen/touch_target_min"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/diagnostics_audio_details"
+                        android:textColor="@color/accent"
+                        android:textSize="14sp" />
+
+                    <ImageView
+                        android:id="@+id/micDetailsChevron"
+                        android:layout_width="@dimen/row_chevron_size"
+                        android:layout_height="@dimen/row_chevron_size"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_chevron_right"
+                        android:tint="@color/accent" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/audioMetricsText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text="@string/audio_metrics_idle"
+                    android:textColor="@color/on_surface_secondary"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:lineSpacingExtra="3dp"
-                android:textColor="@color/on_surface"
-                android:textSize="14sp" />
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical"
+                android:padding="@dimen/card_padding">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:layout_width="@dimen/row_icon_size"
+                        android:layout_height="@dimen/row_icon_size"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_speaker"
+                        android:tint="@color/on_surface_secondary" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:text="@string/diagnostics_speaker_title"
+                        android:textColor="@color/on_surface"
+                        android:textSize="16sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/toneStatusText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/tone_status_idle"
+                    android:textColor="@color/on_surface"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/playToneButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:minHeight="@dimen/primary_button_min_height"
+                    android:text="@string/action_play_tone"
+                    android:textAllCaps="false"
+                    android:textSize="15sp" />
+            </LinearLayout>
 
             <TextView
+                android:id="@+id/audioProbeLockedText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="8dp"
                 android:lineSpacingExtra="2dp"
-                android:text="@string/diagnostics_chart_caption"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="12sp" />
+                android:text="@string/diagnostics_audio_locked"
+                android:textColor="@color/status_warning"
+                android:textSize="13sp"
+                android:visibility="gone" />
 
-            <com.gigaedge.android.diagnostics.DiagnosticsChartView
-                android:id="@+id/systemChart"
-                android:layout_width="match_parent"
-                android:layout_height="160dp"
-                android:layout_marginTop="6dp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/diagnostics_latency_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="20dp"
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical"
+                android:padding="@dimen/card_padding">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/diagnostics_system_title"
+                    android:textColor="@color/on_surface_secondary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text="@string/diagnostics_system_note"
+                    android:textColor="@color/on_surface_secondary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/systemMetricsText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="@color/on_surface"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text="@string/diagnostics_chart_caption"
+                    android:textColor="@color/on_surface_secondary"
+                    android:textSize="12sp" />
+
+                <com.gigaedge.android.diagnostics.DiagnosticsChartView
+                    android:id="@+id/systemChart"
+                    android:layout_width="match_parent"
+                    android:layout_height="140dp"
+                    android:layout_marginTop="4dp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical"
+                android:padding="@dimen/card_padding">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/diagnostics_latency_title"
+                    android:textColor="@color/on_surface_secondary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/latencyText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="@color/on_surface"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical"
+                android:padding="@dimen/card_padding">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/diagnostics_events_title"
+                    android:textColor="@color/on_surface_secondary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/eventsText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="3dp"
+                    android:textColor="@color/on_surface"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/diagnosticsRefreshButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:minHeight="@dimen/primary_button_min_height"
+                android:text="@string/diagnostics_refresh"
+                android:textAllCaps="false"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/diagnosticsClearButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="@dimen/primary_button_min_height"
+                android:text="@string/diagnostics_clear"
+                android:textAllCaps="false"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/diagnosticsExportButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="@dimen/primary_button_min_height"
+                android:text="@string/diagnostics_export"
+                android:textAllCaps="false"
+                android:textSize="15sp" />
 
             <TextView
-                android:id="@+id/latencyText"
+                android:id="@+id/diagnosticsStatusText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:lineSpacingExtra="3dp"
-                android:textColor="@color/on_surface"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/diagnostics_events_title"
+                android:lineSpacingExtra="2dp"
                 android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/eventsText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="3dp"
-                android:textColor="@color/on_surface"
-                android:textSize="13sp" />
+                android:textSize="14sp" />
         </LinearLayout>
+    </ScrollView>
 
-        <Button
-            android:id="@+id/diagnosticsRefreshButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:minHeight="52dp"
-            android:text="@string/diagnostics_refresh"
-            android:textAllCaps="false"
-            android:textSize="15sp" />
-
-        <Button
-            android:id="@+id/diagnosticsClearButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:minHeight="52dp"
-            android:text="@string/diagnostics_clear"
-            android:textAllCaps="false"
-            android:textSize="15sp" />
-
-        <Button
-            android:id="@+id/diagnosticsExportButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:minHeight="52dp"
-            android:text="@string/diagnostics_export"
-            android:textAllCaps="false"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/diagnosticsStatusText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:lineSpacingExtra="2dp"
-            android:textColor="@color/on_surface_secondary"
-            android:textSize="14sp" />
-
-        <Button
-            android:id="@+id/diagnosticsBackButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:minHeight="52dp"
-            android:text="@string/diagnostics_back"
-            android:textAllCaps="false"
-            android:textSize="16sp" />
-    </LinearLayout>
-</ScrollView>
+    <include layout="@layout/view_bottom_nav" />
+</LinearLayout>

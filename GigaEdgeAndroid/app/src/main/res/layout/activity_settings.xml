@@ -1,621 +1,98 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true"
-    android:background="@color/surface">
+    android:background="@color/surface"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
 
-    <LinearLayout
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+        android:paddingStart="@dimen/screen_padding"
+        android:paddingTop="@dimen/screen_padding"
+        android:paddingEnd="@dimen/screen_padding"
+        android:paddingBottom="4dp"
+        android:text="@string/settings_title"
+        android:textColor="@color/on_surface"
+        android:textSize="24sp"
+        android:textStyle="bold" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/assistant_settings_title"
-            android:textColor="@color/on_surface"
-            android:textSize="24sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:lineSpacingExtra="2dp"
-            android:text="@string/assistant_settings_subtitle"
-            android:textColor="@color/on_surface_secondary"
-            android:textSize="14sp" />
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="@drawable/status_card_background"
             android:orientation="vertical"
-            android:padding="20dp">
+            android:paddingBottom="16dp">
 
             <TextView
+                style="@style/SettingsSectionHeader"
+                android:text="@string/settings_group_behavior" />
+
+            <LinearLayout
+                android:id="@+id/settingsBehaviorGroup"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/settings_room_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:layout_marginStart="@dimen/screen_padding"
+                android:layout_marginEnd="@dimen/screen_padding"
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical" />
 
             <TextView
+                style="@style/SettingsSectionHeader"
+                android:text="@string/settings_group_connections" />
+
+            <LinearLayout
+                android:id="@+id/settingsConnectionsGroup"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_room_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
+                android:layout_marginStart="@dimen/screen_padding"
+                android:layout_marginEnd="@dimen/screen_padding"
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical" />
 
             <TextView
-                android:id="@+id/roomStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_room_status_no_mcp"
-                android:textColor="@color/on_surface"
-                android:textSize="14sp" />
+                style="@style/SettingsSectionHeader"
+                android:text="@string/settings_group_system" />
 
-            <TextView
-                android:id="@+id/roomSavedText"
+            <LinearLayout
+                android:id="@+id/settingsSystemGroup"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/roomWarningText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/status_error"
-                android:textSize="13sp"
-                android:visibility="gone" />
-
-            <Spinner
-                android:id="@+id/roomSpinner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:minHeight="48dp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_room_stable_id_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="12sp" />
+                android:layout_marginStart="@dimen/screen_padding"
+                android:layout_marginEnd="@dimen/screen_padding"
+                android:background="@drawable/status_card_background"
+                android:orientation="vertical" />
 
             <Button
-                android:id="@+id/roomRefreshButton"
+                android:id="@+id/settingsResetButton"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:minHeight="52dp"
-                android:text="@string/settings_room_refresh"
-                android:textAllCaps="false"
-                android:textSize="15sp" />
-
-            <Button
-                android:id="@+id/roomSaveButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:minHeight="52dp"
-                android:text="@string/settings_room_save"
+                android:layout_marginStart="@dimen/screen_padding"
+                android:layout_marginTop="20dp"
+                android:layout_marginEnd="@dimen/screen_padding"
+                android:minHeight="@dimen/primary_button_min_height"
+                android:text="@string/settings_reset"
                 android:textAllCaps="false"
                 android:textSize="15sp" />
 
             <TextView
-                android:id="@+id/roomActionStatusText"
+                android:id="@+id/settingsStatusText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:lineSpacingExtra="2dp"
+                android:paddingStart="@dimen/screen_padding"
+                android:paddingEnd="@dimen/screen_padding"
                 android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
+                android:textSize="@dimen/text_secondary" />
         </LinearLayout>
+    </ScrollView>
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_reply_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_reply_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <RadioGroup
-                android:id="@+id/replyModeGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="vertical">
-
-                <RadioButton
-                    android:id="@+id/replyVoiceRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_reply_voice"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-
-                <RadioButton
-                    android:id="@+id/replyBeepRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_reply_beep"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-
-                <RadioButton
-                    android:id="@+id/replySilentRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_reply_silent"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-            </RadioGroup>
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_reply_beep_legend"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:text="@string/settings_style_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_style_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <RadioGroup
-                android:id="@+id/replyStyleGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:orientation="vertical">
-
-                <RadioButton
-                    android:id="@+id/styleShortRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_style_short"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-
-                <RadioButton
-                    android:id="@+id/styleNormalRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_style_normal"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-
-                <RadioButton
-                    android:id="@+id/styleDetailedRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_style_detailed"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-            </RadioGroup>
-
-            <TextView
-                android:id="@+id/replyStyleActionStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/replyActionStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_continuation_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_continuation_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <CheckBox
-                android:id="@+id/continuationSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_continuation_switch"
-                android:textColor="@color/on_surface"
-                android:textSize="15sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/settings_continuation_window_label"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <Spinner
-                android:id="@+id/continuationWindowSpinner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:minHeight="48dp" />
-
-            <TextView
-                android:id="@+id/continuationActionStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_wake_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_wake_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <RadioGroup
-                android:id="@+id/wakeSensitivityGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:orientation="vertical">
-
-                <RadioButton
-                    android:id="@+id/wakeLowRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_wake_low"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-
-                <RadioButton
-                    android:id="@+id/wakeNormalRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_wake_normal"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-
-                <RadioButton
-                    android:id="@+id/wakeHighRadio"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:text="@string/settings_wake_high"
-                    android:textColor="@color/on_surface"
-                    android:textSize="15sp" />
-            </RadioGroup>
-
-            <TextView
-                android:id="@+id/wakeThresholdText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/wakeSensitivityActionStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:text="@string/settings_wake_diag_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_wake_diag_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <CheckBox
-                android:id="@+id/wakeDiagnosticsSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_wake_diag_switch"
-                android:textColor="@color/on_surface"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/wakeDiagnosticsText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_wake_diag_idle"
-                android:textColor="@color/on_surface"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_audio_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_audio_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <CheckBox
-                android:id="@+id/noiseSuppressionSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_audio_noise_switch"
-                android:textColor="@color/on_surface"
-                android:textSize="15sp" />
-
-            <CheckBox
-                android:id="@+id/volumeNormalizationSwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:text="@string/settings_audio_normalization_switch"
-                android:textColor="@color/on_surface"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/enhanceModelStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/enhanceTelemetryText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/enhanceWarningText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/status_error"
-                android:textSize="13sp"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/enhanceActionStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/status_card_background"
-            android:orientation="vertical"
-            android:padding="20dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/settings_history_title"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/settings_history_note"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <CheckBox
-                android:id="@+id/historySwitch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:minHeight="48dp"
-                android:text="@string/settings_history_switch"
-                android:textColor="@color/on_surface"
-                android:textSize="15sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/settings_history_retention_label"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="13sp" />
-
-            <Spinner
-                android:id="@+id/historyRetentionSpinner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:minHeight="48dp" />
-
-            <Button
-                android:id="@+id/historyOpenButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:minHeight="52dp"
-                android:text="@string/settings_history_open"
-                android:textAllCaps="false"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/historyActionStatusText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:lineSpacingExtra="2dp"
-                android:textColor="@color/on_surface_secondary"
-                android:textSize="14sp" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/settingsResetButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:minHeight="52dp"
-            android:text="@string/settings_reset"
-            android:textAllCaps="false"
-            android:textSize="15sp" />
-
-        <Button
-            android:id="@+id/settingsBackButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:minHeight="52dp"
-            android:text="@string/settings_back"
-            android:textAllCaps="false"
-            android:textSize="16sp" />
-    </LinearLayout>
-</ScrollView>
+    <include layout="@layout/view_bottom_nav" />
+</LinearLayout>
