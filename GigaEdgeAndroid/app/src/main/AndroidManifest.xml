@@ -40,6 +40,11 @@
             android:label="@string/ha_settings_label"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".settings.SettingsActivity"
+            android:exported="false"
+            android:label="@string/assistant_settings_title" />
+
         <service
             android:name=".AssistantService"
             android:exported="false"

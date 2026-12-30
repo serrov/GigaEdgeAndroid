@@ -145,6 +145,9 @@ void SetLastError(const std::string& message) {
 
 constexpr char kTestMcpServerId[] = "test_mcp";
 constexpr char kHomeAssistantServerId[] = "ha";
+// App-managed copy of function_calling/model/config.yaml with ha_catalog.current_room applied.
+// Must match RuntimeConfigOverrides.MCP_ROOM_CONFIG_NAME.
+constexpr char kMcpRoomConfigName[] = "config.gigaedge.mcp.yaml";
 constexpr std::size_t kMcpConnectTimeoutMs = 8000;
 constexpr std::size_t kHaConnectTimeoutMs = 15000;
 
@@ -264,6 +267,114 @@ std::vector<std::string> ParseContextEntities(const std::string& text) {
   return entities;
 }
 
+struct ContextArea {
+  std::string id;
+  std::string name;
+  bool stable_id = false;
+};
+
+std::string CollapseSpaces(const std::string& text) {
+  std::string out;
+  bool pending_space = false;
+  for (const char ch : text) {
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+      pending_space = !out.empty();
+      continue;
+    }
+    if (pending_space) {
+      out.push_back(' ');
+      pending_space = false;
+    }
+    out.push_back(ch);
+  }
+  return out;
+}
+
+// The context snapshot carries only area names (no stable HA area_id). Use a normalized lower-case
+// name as the id; UTF-8 Cyrillic А-Я/Ё are lowercased alongside ASCII.
+std::string NormalizeAreaId(const std::string& text) {
+  const std::string collapsed = CollapseSpaces(text);
+  std::string out;
+  out.reserve(collapsed.size());
+  for (std::size_t i = 0; i < collapsed.size();) {
+    const unsigned char c = static_cast<unsigned char>(collapsed[i]);
+    if (c >= 'A' && c <= 'Z') {
+      out.push_back(static_cast<char>(c - 'A' + 'a'));
+      ++i;
+      continue;
+    }
+    if (c == 0xD0 && i + 1 < collapsed.size()) {
+      const unsigned char next = static_cast<unsigned char>(collapsed[i + 1]);
+      if (next == 0x81) {
+        out.push_back(static_cast<char>(0xD1));
+        out.push_back(static_cast<char>(0x91));
+        i += 2;
+        continue;
+      }
+      if (next >= 0x90 && next <= 0x9F) {
+        out.push_back(static_cast<char>(0xD0));
+        out.push_back(static_cast<char>(next + 0x20));
+        i += 2;
+        continue;
+      }
+      if (next >= 0xA0 && next <= 0xAF) {
+        out.push_back(static_cast<char>(0xD1));
+        out.push_back(static_cast<char>(next - 0x20));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(collapsed[i]);
+    ++i;
+  }
+  return out;
+}
+
+// Collects unique areas from "areas: A, B" lines of the Assist context snapshot. Never throws and
+// never logs snapshot text.
+std::vector<ContextArea> ParseContextAreas(const std::string& text) {
+  std::vector<ContextArea> areas;
+  std::unordered_set<std::string> seen;
+  std::size_t pos = 0;
+  while (pos <= text.size()) {
+    const std::size_t newline = text.find('\n', pos);
+    std::string line = text.substr(pos, newline == std::string::npos ? std::string::npos : newline - pos);
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::string trimmed = TrimCopy(line);
+    if (trimmed.rfind("areas:", 0) == 0) {
+      const std::string value = TrimCopy(trimmed.substr(6));
+      std::size_t start = 0;
+      while (start <= value.size()) {
+        const std::size_t comma = value.find(',', start);
+        const std::string label = TrimCopy(
+          value.substr(start, comma == std::string::npos ? std::string::npos : comma - start)
+        );
+        if (!label.empty()) {
+          const std::string id = NormalizeAreaId(label);
+          if (!id.empty() && seen.insert(id).second && areas.size() < 128) {
+            ContextArea area;
+            area.id = id;
+            area.name = label;
+            area.stable_id = false;
+            areas.push_back(std::move(area));
+          }
+        }
+        if (comma == std::string::npos) {
+          break;
+        }
+        start = comma + 1;
+      }
+    }
+    if (newline == std::string::npos) {
+      break;
+    }
+    pos = newline + 1;
+  }
+  return areas;
+}
+
 // Catalog captured from the MCP handshake and the context snapshot. Guarded by Engine::info_mutex_.
 struct McpInfo {
   std::string server_name;
@@ -271,6 +382,7 @@ struct McpInfo {
   std::string protocol;
   std::vector<std::string> tools;
   std::vector<std::string> entities;
+  std::vector<ContextArea> areas;
   std::size_t resources = 0;
   std::size_t context_bytes = 0;
   bool connected = false;
@@ -527,11 +639,16 @@ public:
               " requires function_calling/model/config.yaml in the model directory"
             );
           }
-          part.versions["function_calling"] = SubmodelVersion{"config.yaml"};
+          std::string function_calling_config = "config.yaml";
+          if (std::filesystem::exists(part_dir / "model" / kMcpRoomConfigName)) {
+            function_calling_config = kMcpRoomConfigName;
+          }
+          part.versions["function_calling"] = SubmodelVersion{function_calling_config};
           has_function_calling = true;
           LOGI(
-            "part function_calling registered (%s, config.yaml)",
-            mode == McpMode::HOME_ASSISTANT ? "Stage 10 Home Assistant MCP" : "Stage 9 Test MCP"
+            "part function_calling registered (%s, %s)",
+            mode == McpMode::HOME_ASSISTANT ? "Stage 10 Home Assistant MCP" : "Stage 9 Test MCP",
+            function_calling_config.c_str()
           );
         } else {
           // Stage 7 local no-tools dialogue override. The upstream config.yaml of the part is the Home Assistant /
@@ -760,9 +877,12 @@ public:
         if (!entities.empty()) {
           info_.entities = std::move(entities);
         }
+        const std::string uri = params.get("uri", "").asString();
+        if (uri.empty() || uri.find("context-snapshot") != std::string::npos) {
+          info_.areas = ParseContextAreas(text);
+        }
       }
     }
-    (void)params;
   }
 
   void OnMcpError(const std::string& method, const mcp::Error& error) {
@@ -799,6 +919,15 @@ public:
       entities.append(entity);
     }
     root["entities"] = std::move(entities);
+    Json::Value areas(Json::arrayValue);
+    for (const auto& area : info_.areas) {
+      Json::Value item(Json::objectValue);
+      item["id"] = area.id;
+      item["name"] = area.name;
+      item["stable_id"] = area.stable_id;
+      areas.append(std::move(item));
+    }
+    root["areas"] = std::move(areas);
     root["resources"] = static_cast<Json::UInt>(info_.resources);
     root["context_bytes"] = static_cast<Json::UInt64>(info_.context_bytes);
     root["error"] = info_.connect_error;

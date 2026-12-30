@@ -1,0 +1,242 @@
+package com.gigaedge.android.settings
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.IBinder
+import android.util.Log
+import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.Spinner
+import android.widget.TextView
+import com.gigaedge.android.AssistantService
+import com.gigaedge.android.R
+import com.gigaedge.android.homeassistant.RoomArea
+import com.gigaedge.android.homeassistant.RoomCatalog
+
+/**
+ * Настройки ассистента (0.7.0). В Этапе 1 содержит выбор комнаты телефона;
+ * последующие этапы добавляют сюда разделы ответов, Wake Word, аудио, истории и диагностики.
+ */
+class SettingsActivity : Activity(), AssistantService.UiListener {
+
+    private data class RoomOption(val area: RoomArea?, val label: String)
+
+    private lateinit var roomStatusText: TextView
+    private lateinit var roomSavedText: TextView
+    private lateinit var roomWarningText: TextView
+    private lateinit var roomSpinner: Spinner
+    private lateinit var roomRefreshButton: Button
+    private lateinit var roomSaveButton: Button
+    private lateinit var roomActionStatusText: TextView
+    private lateinit var backButton: Button
+
+    private var assistantService: AssistantService? = null
+    private var serviceBound = false
+    private var lastPhase: AssistantService.Phase? = null
+
+    private var savedSettings: AssistantSettings = AssistantSettings()
+    private var roomOptions: List<RoomOption> = emptyList()
+    private var catalogAvailable = false
+    private var catalogAreas: List<RoomArea> = emptyList()
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? AssistantService.LocalBinder ?: return
+            val assistant = binder.getService()
+            assistantService = assistant
+            serviceBound = true
+            assistant.addListener(this@SettingsActivity)
+            onSnapshot(assistant.currentSnapshot())
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            assistantService?.removeListener(this@SettingsActivity)
+            assistantService = null
+            serviceBound = false
+            lastPhase = null
+            refreshRoomCatalog()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_settings)
+
+        roomStatusText = findViewById(R.id.roomStatusText)
+        roomSavedText = findViewById(R.id.roomSavedText)
+        roomWarningText = findViewById(R.id.roomWarningText)
+        roomSpinner = findViewById(R.id.roomSpinner)
+        roomRefreshButton = findViewById(R.id.roomRefreshButton)
+        roomSaveButton = findViewById(R.id.roomSaveButton)
+        roomActionStatusText = findViewById(R.id.roomActionStatusText)
+        backButton = findViewById(R.id.settingsBackButton)
+
+        savedSettings = AssistantSettingsRepository.load(this)
+        refreshRoomCatalog()
+
+        roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
+        roomSaveButton.setOnClickListener { saveRoomSelection() }
+        backButton.setOnClickListener { finish() }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!serviceBound) {
+            try {
+                serviceBound = bindService(
+                    Intent(this, AssistantService::class.java),
+                    serviceConnection,
+                    Context.BIND_AUTO_CREATE
+                )
+            } catch (error: Exception) {
+                serviceBound = false
+                Log.w(TAG, "bindService failed: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    override fun onStop() {
+        if (serviceBound) {
+            assistantService?.removeListener(this)
+            try {
+                unbindService(serviceConnection)
+            } catch (_: IllegalArgumentException) {
+            }
+            serviceBound = false
+            assistantService = null
+        }
+        super.onStop()
+    }
+
+    override fun onSnapshot(snapshot: AssistantService.Snapshot) {
+        if (snapshot.phase != lastPhase) {
+            lastPhase = snapshot.phase
+            refreshRoomCatalog()
+        }
+    }
+
+    private fun refreshRoomCatalog() {
+        val info = RoomCatalog.parseInfo(assistantService?.integrationInfo().orEmpty())
+        val mcpActive = info != null &&
+            (info.mode == "test_mcp" || info.mode == "ha") &&
+            info.connected
+        catalogAvailable = mcpActive
+        catalogAreas = if (mcpActive) info?.areas.orEmpty() else emptyList()
+        renderRoomSection()
+    }
+
+    private fun renderRoomSection() {
+        val savedName = savedSettings.roomName?.trim().orEmpty()
+        val savedArea = savedName.takeIf { it.isNotEmpty() }?.let {
+            RoomArea(
+                id = savedSettings.roomId?.trim()?.takeIf { id -> id.isNotEmpty() }
+                    ?: RoomCatalog.normalizeId(it),
+                name = it,
+                stableId = false,
+            )
+        }
+
+        val options = mutableListOf<RoomOption>()
+        options += RoomOption(null, getString(R.string.settings_room_none))
+        var savedMissing = false
+        if (catalogAvailable) {
+            for (area in catalogAreas) {
+                options += RoomOption(area, area.name)
+            }
+            savedMissing = savedArea != null && catalogAreas.none { sameArea(it, savedArea) }
+            if (savedMissing && savedArea != null) {
+                options += RoomOption(
+                    savedArea,
+                    getString(R.string.settings_room_saved_missing_option, savedArea.name)
+                )
+            }
+            roomStatusText.text = if (catalogAreas.isEmpty()) {
+                getString(R.string.settings_room_status_empty_catalog)
+            } else {
+                getString(R.string.settings_room_status_catalog, catalogAreas.size)
+            }
+        } else {
+            if (savedArea != null) {
+                options += RoomOption(savedArea, savedArea.name)
+            }
+            roomStatusText.text = if (savedArea != null) {
+                getString(R.string.settings_room_status_no_mcp)
+            } else {
+                getString(R.string.settings_room_status_no_saved)
+            }
+        }
+
+        roomSavedText.text = if (savedName.isNotEmpty()) {
+            getString(R.string.settings_room_saved_name, savedName)
+        } else {
+            ""
+        }
+        if (savedMissing && savedArea != null) {
+            roomWarningText.text = getString(R.string.settings_room_warning_missing, savedArea.name)
+            roomWarningText.visibility = View.VISIBLE
+        } else {
+            roomWarningText.text = ""
+            roomWarningText.visibility = View.GONE
+        }
+
+        val adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            options.map { it.label }
+        )
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        roomSpinner.adapter = adapter
+        roomOptions = options
+        val selectedIndex = when {
+            savedArea == null -> 0
+            else -> options.indexOfFirst { option ->
+                option.area != null && sameArea(option.area, savedArea)
+            }.takeIf { it >= 0 } ?: 0
+        }
+        roomSpinner.setSelection(selectedIndex, false)
+    }
+
+    private fun saveRoomSelection() {
+        val position = roomSpinner.selectedItemPosition
+        val selected = roomOptions.getOrNull(position)?.area
+        val updated = savedSettings.copy(
+            roomId = selected?.id,
+            roomName = selected?.name,
+        )
+        try {
+            AssistantSettingsRepository.save(this, updated)
+            savedSettings = updated
+            roomSavedText.text = if (selected != null) {
+                getString(R.string.settings_room_saved_name, selected.name)
+            } else {
+                ""
+            }
+            val phase = assistantService?.currentSnapshot()?.phase
+            val engineActive = phase == AssistantService.Phase.LOADING ||
+                phase == AssistantService.Phase.RUNNING ||
+                phase == AssistantService.Phase.PAUSED
+            roomActionStatusText.text = getString(
+                if (engineActive) R.string.settings_room_saved_restart
+                else R.string.settings_room_saved_offline
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "room setting save failed: ${error.javaClass.simpleName}")
+            roomActionStatusText.text = getString(
+                R.string.settings_room_error_save,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
+
+    private fun sameArea(left: RoomArea, right: RoomArea): Boolean =
+        left.id == right.id || left.name == right.name
+
+    companion object {
+        private const val TAG = "GigaEdgeSettings"
+    }
+}

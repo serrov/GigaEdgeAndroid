@@ -20,6 +20,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import com.gigaedge.android.homeassistant.RuntimeConfigOverrides
+import com.gigaedge.android.settings.AssistantSettingsRepository
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -259,6 +261,27 @@ class AssistantService : Service(), NativeRuntimeController.Listener {
                 return
             }
             caInfoPath = caPath
+        }
+        if (testMcpOn || haEnabled) {
+            val settings = AssistantSettingsRepository.load(this)
+            try {
+                RuntimeConfigOverrides.ensureMcpRoomConfig(File(modelDir()), settings.roomName)
+                Log.i(
+                    TAG,
+                    "mcp runtime config prepared: room_selected=${!settings.roomName.isNullOrBlank()}"
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "mcp runtime config failed: ${error.javaClass.simpleName}")
+                releaseWakeLock()
+                abandonAudioFocus()
+                failEngine(
+                    getString(
+                        R.string.assistant_room_override_error,
+                        error.message ?: error.javaClass.simpleName
+                    )
+                )
+                return
+            }
         }
         Log.i(
             TAG,

@@ -69,6 +69,7 @@ class MainActivity : Activity() {
 
     private lateinit var haSummaryText: TextView
     private lateinit var haSettingsButton: Button
+    private lateinit var assistantSettingsButton: Button
 
     private lateinit var micStatusText: TextView
     private lateinit var audioLevelBar: ProgressBar
@@ -205,6 +206,10 @@ class MainActivity : Activity() {
         haSettingsButton = findViewById(R.id.haSettingsButton)
         haSettingsButton.setOnClickListener {
             startActivity(Intent(this, HomeAssistantSettingsActivity::class.java))
+        }
+        assistantSettingsButton = findViewById(R.id.assistantSettingsButton)
+        assistantSettingsButton.setOnClickListener {
+            startActivity(Intent(this, com.gigaedge.android.settings.SettingsActivity::class.java))
         }
         updateHaSummary()
 

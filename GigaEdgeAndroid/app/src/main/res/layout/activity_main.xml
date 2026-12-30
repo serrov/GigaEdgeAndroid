@@ -369,6 +369,16 @@
                 android:text="@string/ha_open_settings"
                 android:textAllCaps="false"
                 android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/assistantSettingsButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="56dp"
+                android:text="@string/assistant_settings_open"
+                android:textAllCaps="false"
+                android:textSize="16sp" />
         </LinearLayout>
 
         <View

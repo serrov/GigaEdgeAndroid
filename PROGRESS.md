@@ -648,3 +648,44 @@
 ### Итог маршрута
 
 - Этапы 0–10 инструкции пройдены: Android-приложение Giga Edge на POCO M4 Pro 4G работает с локальным движком (wake word «Гига Ёж», GigaAM v4, локальная LLM, TTS), foreground-сервисом, тестовым MCP на virtual_house и настоящим Home Assistant MCP по HTTPS с защищённым хранением токена. Открытыми остаются только рекомендательные проверки: длительный тест 30–60 минут и отдельные негативные сценарии (неверный токен, таймауты, отказ разрешений/аудио-фокуса).
+
+## Этап 1 (0.7.0) — Settings architecture + ручной выбор комнаты
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `main` / `cb65018` (0.6.1, versionCode 7)
+- **Статус:** код и unit-тесты готовы; сборка APK проходит; установка/ручная проверка на POCO ожидает разрешения установки MIUI.
+
+### Изменения
+
+- `app/build.gradle.kts`: исправлен путь к SDK по умолчанию (SDK — сосед репозитория, `../../giga-edge-sdk/build_android_arm64/install` от корня Android-проекта); добавлены только test-зависимости JUnit 4.13.2 и org.json 20240303.
+- `settings/AssistantSettings.kt`: единая модель настроек; defaults: `VOICE`, `NORMAL`, continuation выключено, окно 10 с, история выключена, retention 7 дней, noise suppression выключено, wake sensitivity `NORMAL`, комната не задана.
+- `settings/SettingsMigration.kt` + `AssistantSettingsRepository.kt`: `assistant_prefs`, строковые значения, `settings_schema_version=1`, безопасный fallback для неизвестных/битых значений, логирование только имён ключей; `ha_prefs`/`test_mcp_prefs`/Keystore не затрагиваются.
+- `settings/SettingsActivity.kt` + `res/layout/activity_settings.xml` + строки: выбор комнаты из каталога MCP, отображение сохранённой комнаты без MCP, предупреждение при исчезнувшей комнате, «Обновить список комнат», уведомление о применении после перезапуска.
+- `MainActivity.kt` / `activity_main.xml`: кнопка «Настройки ассистента…».
+- `homeassistant/RoomCatalog.kt`: разбор структурированного `areas` из `nativeIntegrationInfo`; при отсутствии area_id используется нормализованное имя, `stable_id=false`.
+- `homeassistant/RuntimeConfigOverrides.kt`: генерация `function_calling/model/config.gigaedge.mcp.yaml` из upstream `config.yaml` с заменой только `ha_catalog.params.current_room` (outputs mapping `current_room: speaker_room` не затрагивается); исходный `config.yaml` не изменяется; `null` → `current_room: ""`.
+- `AssistantService.kt`: перед запуском Test MCP/HA генерируется runtime-config комнаты из `AssistantSettingsRepository`; ошибка подготовки конфига даёт понятную ошибку запуска.
+- `native_engine.cpp`: `McpInfo`/`nativeIntegrationInfo` получили `areas: [{id,name,stable_id}]` из `areas:` строк context-snapshot; для MCP выбирается `config.gigaedge.mcp.yaml`, если он есть, иначе upstream `config.yaml`; при парсинге учитываются только `areas:` соответствующего snapshot.
+- `AndroidManifest.xml`: `SettingsActivity` зарегистрирована как неэкспортируемая.
+
+### Проверки
+
+- `gradlew.bat testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, 17 тестов, 0 failures/errors:
+  - `RoomCatalogTest` — 5;
+  - `RuntimeConfigOverridesTest` — 6;
+  - `SettingsMigrationTest` — 6.
+- `gradlew.bat assembleDebug --console=plain` (без `-PgigaEdgeInstallDir`) → **BUILD SUCCESSFUL**.
+- Локальный APK: `app/build/outputs/apk/debug/app-debug.apk`, 51 883 847 байт, SHA-256 `FF96F8D1F464D323E50C90D822B96FDA2B523C95D398DB4D49B9EEBD46BB5FE1`, versionCode 7 / versionName 0.6.1 (версия релиза будет поднята на финальном этапе).
+- Логи: `logs/stage-01/test.log`, `gradle-test-build.log`, `gradle-build.log`.
+
+### POCO / ручная проверка
+
+- Пользователь разрешил переустановку (токен HA вводится вручную). Старый APK 0.6.1 был удалён, модели (`/sdcard/Android/data/com.gigaedge.android/files/model`, 80 файлов, 632 347 436 байт) предварительно сохранены на ПК и восстановлены на телефоне.
+- Установка нового локального APK через `adb install`/`pm install` не прошла: `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user` — телефон заблокирован/MIUI требует подтверждения установки. Нужно разблокировать телефон и разрешить установку (или включить «Установка через USB» в параметрах разработчика), после чего повторить установку и тесты комнаты на POCO.
+- Не проверено на устройстве: отображение `areas` в Test MCP/HA, применение комнаты в фразе без помещения, приоритет явно названной комнаты, local mode. Требуется после установки APK.
+
+### Ограничения / замечания
+
+- В context-snapshot приходят только имена areas, без стабильного `area_id`; используется нормализованный id с `stable_id=false`.
+- Для явного управления `current_room` требуется файл `config.gigaedge.mcp.yaml` рядом с `function_calling/model/config.yaml`; при обновлении модели его нужно перегенерировать (будет учтено в Model Manager).

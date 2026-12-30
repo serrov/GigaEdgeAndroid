@@ -151,4 +151,27 @@
     <string name="mic_permission_settings_title">Доступ к микрофону отключён</string>
     <string name="mic_permission_settings_message">Чтобы запустить движок, разрешите микрофон в настройках приложения: «Разрешения → Микрофон → Разрешить».</string>
     <string name="mic_permission_open_settings">Открыть настройки</string>
+
+    <string name="assistant_settings_open">Настройки ассистента…</string>
+    <string name="assistant_settings_title">Настройки ассистента</string>
+    <string name="assistant_settings_subtitle">Единые настройки Giga Edge. Секреты Home Assistant остаются на отдельном экране Home Assistant.</string>
+    <string name="settings_back">Назад</string>
+    <string name="settings_room_title">Комната телефона</string>
+    <string name="settings_room_note">Комната из каталога подключённого MCP используется как current_room для команд без указания помещения. Явно названная в фразе комната имеет приоритет.</string>
+    <string name="settings_room_none">Не задавать комнату</string>
+    <string name="settings_room_status_no_mcp">MCP не подключён. Показана последняя сохранённая комната; список комнат появится после подключения к Test MCP или Home Assistant.</string>
+    <string name="settings_room_status_no_saved">MCP не подключён. Сохранённая комната не выбрана.</string>
+    <string name="settings_room_status_catalog">Каталог комнат получен из MCP: %1$d.</string>
+    <string name="settings_room_status_empty_catalog">MCP подключён, но в context-snapshot не найдено ни одной комнаты.</string>
+    <string name="settings_room_warning_missing">Сохранённая комната «%1$s» не найдена в текущем каталоге. Выберите другую комнату или «Не задавать комнату».</string>
+    <string name="settings_room_saved_name">Сохранённая комната: %1$s</string>
+    <string name="settings_room_saved_missing_option">%1$s (не найдена в каталоге)</string>
+    <string name="settings_room_refresh">Обновить список комнат</string>
+    <string name="settings_room_save">Сохранить комнату</string>
+    <string name="settings_room_saved">Настройка комнаты сохранена.</string>
+    <string name="settings_room_saved_restart">Настройка комнаты сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
+    <string name="settings_room_stable_id_note">В context-snapshot приходят только имена комнат; стабильный area_id недоступен, используется нормализованное имя.</string>
+    <string name="settings_room_error_save">Не удалось сохранить настройки комнаты: %1$s</string>
+    <string name="settings_room_saved_offline">Настройка комнаты сохранена и будет применена при следующем запуске ассистента.</string>
+    <string name="assistant_room_override_error">Не удалось подготовить конфигурацию комнаты: %1$s</string>
 </resources>
