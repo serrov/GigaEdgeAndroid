@@ -95,8 +95,13 @@
     <string name="ha_save">Сохранить</string>
     <string name="ha_disconnect">Отключить и удалить токен</string>
     <string name="ha_back">Назад</string>
-    <string name="ha_error_url">Некорректный URL Home Assistant: нужен http:// или https:// с хостом и путём (без логина и пароля в URL).</string>
+    <string name="ha_error_url">Некорректный URL Home Assistant: нужен http:// или https:// с хостом и путём (например, https://ha.example.com/api/mcp/assist), без пробелов, логина/пароля и фрагмента.</string>
+    <string name="ha_error_url_empty">Укажите URL Home Assistant (например, https://ha.example.com/api/mcp/assist).</string>
+    <string name="ha_error_url_too_long">URL Home Assistant слишком длинный.</string>
     <string name="ha_error_token_required">Введите Long-Lived Access Token — без него подключение к Home Assistant невозможно.</string>
+    <string name="ha_error_token_format">Некорректный токен Home Assistant: нужен Long-Lived Access Token в формате JWT (три части через точку, без пробелов и лишних символов).</string>
+    <string name="ha_error_token_bearer">Уберите префикс Bearer: вставьте только сам Long-Lived Access Token.</string>
+    <string name="ha_error_token_too_long">Токен Home Assistant слишком длинный.</string>
     <string name="ha_error_token_store">Не удалось сохранить токен в Android Keystore.</string>
     <string name="ha_error_token_load">Не удалось расшифровать сохранённый токен Home Assistant (Android Keystore) — введите токен заново в настройках.</string>
     <string name="ha_error_ca_bundle">Не удалось подготовить CA-сертификаты для HTTPS (assets/cacert.pem).</string>

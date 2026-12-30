@@ -72,6 +72,11 @@ object HomeAssistantSettings {
     fun saveToken(context: Context, token: String): Boolean {
         val trimmed = token.trim()
         if (trimmed.isEmpty()) return false
+        if (HomeAssistantInputValidator.validateToken(trimmed) != null) {
+            // Токен не логируем: только факт отклонения.
+            Log.w(TAG, "HA token rejected by format validation")
+            return false
+        }
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -131,7 +136,7 @@ object HomeAssistantSettings {
         prefs(context).edit().putBoolean(KEY_ENABLED, false).apply()
     }
 
-    fun isHttpUrl(value: String): Boolean = TestMcpSettings.isHttpUrl(value)
+    fun isHttpUrl(value: String): Boolean = HomeAssistantInputValidator.isValidUrl(value)
 
     /**
      * Безопасный для логов endpoint: только scheme://host[:port], без пути, query и userinfo.

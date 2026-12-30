@@ -1119,7 +1119,7 @@
 
 - `app/build.gradle.kts`: `versionCode = 8`, `versionName = "0.7.0"` (compileSdk 35 / buildTools 36.0.0 / targetSdk 34 / minSdk 31 сохранены).
 - `settings/SettingsActivity.kt`, `res/layout/activity_settings.xml`, `res/values/strings.xml`: добавлена кнопка **«Сбросить настройки ассистента»** с подтверждением (нефункциональное требование ТЗ 17): `AssistantSettingsRepository.reset`, возврат всех разделов к дефолтам, живое применение audio/Enhance off при активном движке; токены/MCP/модели/журнал не затрагиваются.
-- `dist/GigaEdgeAndroid-0.7.0.apk` (71 812 970 байт, SHA-256 `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`), обновлён `dist/SHA256SUMS.txt` (0.7.0 + 0.6.1).
+- `dist/GigaEdgeAndroid-0.7.0.apk` (итог после дополнения с валидацией URL/токена HA — 72 102 243 байта, SHA-256 `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`), обновлён `dist/SHA256SUMS.txt` (0.7.0 + 0.6.1).
 - `README.md` (корневой) переписан под 0.7.0: APK/SHA-256, новые возможности, установка моделей через Model Manager, описание экранов/настроек/приватности журнала/Enhance, совместимость, POCO-проверки, ограничения.
 - `GigaEdgeAndroid/README.md`: добавлен раздел «Версия 0.7.0 — архитектура и новые функции» (настройки/миграции, режимы ответа, continuation/style, room override, wake sensitivity, Model Manager, диагностика, журнал, Enhance dependency/API/лицензия, manifest, POCO-проверки, ограничения); обновлены версии SDK/compileSdk и ссылка на APK 0.7.0.
 - `RELEASE_NOTES.md`: release notes v0.7.0.
@@ -1127,8 +1127,8 @@
 ### Сборка и статические проверки
 
 - Команда: `.\gradlew.bat testDebugUnitTest --rerun-tasks assembleDebug --console=plain` → **BUILD SUCCESSFUL**, `exit=0`, 44 задачи.
-- Unit-тесты: **124**, failures 0, errors 0, skipped 0 (лог `logs/stage-09/gradle-test-build-rerun.log`).
-- APK: `app/build/outputs/apk/debug/app-debug.apk` / `dist/GigaEdgeAndroid-0.7.0.apk`, **71 812 970 байт**, SHA-256 `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`.
+- Unit-тесты: **128**, failures 0, errors 0, skipped 0 (124 этапа 9 + 4 новых теста валидатора URL/токена Home Assistant; логи `logs/stage-09/gradle-test-build-rerun.log`, `logs/stage-09-ha-validation/gradle-test-build.log`).
+- APK: `app/build/outputs/apk/debug/app-debug.apk` / `dist/GigaEdgeAndroid-0.7.0.apk`, **72 102 243 байта**, SHA-256 `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`.
 - `aapt2 dump badging` (`logs/stage-09/aapt-badging.txt`): `package com.gigaedge.android`, `versionCode=8`, `versionName=0.7.0`, `minSdk=31`, `targetSdk=34`, `compileSdk=35`, `application-debuggable`, launchable `MainActivity`, label `Giga Edge`.
 - `aapt2 dump permissions` (`logs/stage-09/aapt-permissions.txt`): ровно 8 permissions — `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `INTERNET`, `ACCESS_NETWORK_STATE`; новых разрешений Enhance AAR не добавил.
 - APK содержимое (`logs/stage-09/apk-contents.txt`): только `lib/arm64-v8a` — `libc++_shared.so` (1 374 336), `libgiga_edge_runtime.so` (46 500 432), `libgigaedge-enhance-sdk.so` (5 562 456), `libgigaedge_jni.so` (808 240), `libtensorflow-lite.so` (6 061 240); `assets/enhance/models/quality48.enhance` присутствует; других ABI нет.
@@ -1156,3 +1156,12 @@
 ### Следующий шаг
 
 - Выполнить на POCO оставшиеся ручные проверки (60-минутный тест по 20 мин VOICE/BEEP/BEEP+Enhance, акустические сценарии Enhance on/off, калибровка Wake Word, голосовые циклы режимов ответа/продолжения), зафиксировать результаты в `PROGRESS.md` и только после этого закрыть Definition of Done релиза 0.7.0 (при необходимости обновить release notes/APK, если будут найдены дефекты).
+
+### Дополнение (2026-12-30): проверка URL и токена Home Assistant при сохранении
+
+- **Файлы:** новый `HomeAssistantInputValidator.kt` (чистый Kotlin, `java.net.URI`, без Android-зависимостей), изменения в `HomeAssistantSettingsActivity.kt` (валидация до сохранения), `HomeAssistantSettings.kt` (`isHttpUrl` через валидатор, повторная проверка в `saveToken` как защита от прямого вызова), `strings.xml` (ошибки формата URL/токена), новый `HomeAssistantInputValidatorTest.kt`.
+- **URL:** проверяется всегда при нажатии «Сохранить», даже если Connect to Home Assistant выключен: обязателен `http://` или `https://`, хост, непустой путь `/...`; запрещены пробелы/управляющие символы, логин/пароль в URL (`user:pass@host`), фрагмент `#...`, некорректный порт, длина > 2048. Ошибки: пустой URL, слишком длинный, некорректный URL.
+- **Токен:** если поле заполнено — до шифрования/сохранения проверяется формат Long-Lived Access Token: JWT из трёх непустых base64url-сегментов через точку, header начинается с `eyJ`, длина 32…4096, без пробелов/переводов строк/посторонних символов; отдельная ошибка при префиксе `Bearer `. Пустой токен разрешён, если Connect выключен или уже есть сохранённый токен; при Connect on без сохранённого токена — ошибка «Введите Long-Lived Access Token». Токен не логируется и не попадает в текст ошибок.
+- **Проверки:** `gradlew.bat testDebugUnitTest assembleDebug` → **BUILD SUCCESSFUL**, unit-тестов **128**, 0 failures/errors (`HomeAssistantInputValidatorTest` — 4 теста: валидные/невалидные URL, валидный JWT, отклонение пустого/короткого/не-JWT/`Bearer `/пробелов/`$`/слишком длинного токена). `aapt2 dump badging/permissions` подтверждают versionCode 8/0.7.0, minSdk 31, targetSdk 34, compileSdk 35 и те же 8 permissions.
+- **APK:** `dist/GigaEdgeAndroid-0.7.0.apk` — **72 102 243 байта**, SHA-256 `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`; `dist/SHA256SUMS.txt` обновлён (0.6.1 без изменений). Прежний релизный APK из этапа 9 (`01393adc…`) заменён этим; README/RELEASE_NOTES/PROGRESS обновлены.
+- **POCO:** финальный APK установлен поверх 0.7.0 (versionCode 8, тот же ключ), приложение запускается без крашей; проверка выполняется кодом и JVM unit-тестами (визуальная проверка текста ошибок на экране HA не делалась из-за `FLAG_SECURE`/отсутствия машинного UI-дампа на HyperOS). Приложение оставлено остановленным; модель на месте (82 исходных файла + 2 производных `config.gigaedge.*.yaml`, созданных приложением).

@@ -7,8 +7,8 @@
 ### APK
 
 - Файл: `GigaEdgeAndroid-0.7.0.apk` (в `dist/` и ассетах релиза `v0.7.0`).
-- Размер: **71 812 970 байт** (~68,5 МиБ).
-- SHA-256: `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`.
+- Размер: **72 102 243 байта** (~68,8 МиБ).
+- SHA-256: `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`.
 - `versionCode 8` / `versionName 0.7.0`, `arm64-v8a`, Android 13+ (API 31+), `minSdk 31`, `targetSdk 34`,
   `compileSdk 35`.
 - Подпись: debug-ключ (`CN=Android Debug`, SHA-256 сертификата
@@ -33,6 +33,9 @@
 - **GigaEdge Enhance**: шумоподавление `quality48` (по умолчанию выключено) и отдельная нормализация громкости,
   live-toggle, статус модели, latency/low-performance, автоматический bypass при ошибке/перегрузке.
 - Компактный индикатор режима ответа/комнаты/шумоподавления на главном экране.
+- Проверка MCP URL и Long-Lived Access Token Home Assistant при сохранении: URL `http(s)://` с хостом и путём
+  (без пробелов/логина/фрагмента), токен — JWT из трёх частей без префикса `Bearer` и пробелов; некорректные
+  значения не сохраняются.
 
 ### Совместимость и обновление
 
@@ -44,7 +47,7 @@
 
 ### Проверено
 
-- Unit-тесты: 124 теста, 0 failures/errors.
+- Unit-тесты: 128 тестов, 0 failures/errors (включая валидатор URL/токена Home Assistant).
 - Сборка `gradlew.bat testDebugUnitTest assembleDebug --console=plain` на Windows с NDK r29.
 - `aapt2 dump badging/permissions`, `llvm-readelf` (все 5 native .so — ELF64 AArch64), SHA-256.
 - POCO M4 Pro 4G: чистая установка, обновление поверх локальной 0.6.1-сборки с сохранением данных, 3 цикла

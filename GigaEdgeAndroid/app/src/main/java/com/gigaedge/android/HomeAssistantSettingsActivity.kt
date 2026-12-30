@@ -159,15 +159,20 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
         val newToken = haTokenInput.text.toString().trim()
         val hadToken = HomeAssistantSettings.hasToken(this)
 
-        if (enabled) {
-            if (!HomeAssistantSettings.isHttpUrl(url)) {
-                showActionStatus(getString(R.string.ha_error_url), true)
+        // URL проверяется всегда при сохранении, даже если Connect to Home Assistant выключен.
+        HomeAssistantInputValidator.validateUrl(url)?.let { error ->
+            showActionStatus(getString(haInputErrorMessage(error)), true)
+            return
+        }
+        if (newToken.isNotEmpty()) {
+            HomeAssistantInputValidator.validateToken(newToken)?.let { error ->
+                showActionStatus(getString(haInputErrorMessage(error)), true)
                 return
             }
-            if (newToken.isEmpty() && !hadToken) {
-                showActionStatus(getString(R.string.ha_error_token_required), true)
-                return
-            }
+        }
+        if (enabled && newToken.isEmpty() && !hadToken) {
+            showActionStatus(getString(R.string.ha_error_token_required), true)
+            return
         }
 
         if (newToken.isNotEmpty()) {
@@ -180,6 +185,7 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
 
         HomeAssistantSettings.setUrl(this, url)
         HomeAssistantSettings.setEnabled(this, enabled)
+        haUrlInput.setText(url)
 
         var testMcpWasDisabled = false
         if (enabled && TestMcpSettings.isEnabled(this)) {
@@ -231,6 +237,15 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
     }
 
     /** Останавливает работающий движок, чтобы новые настройки применились при следующем Start. */
+    private fun haInputErrorMessage(error: HomeAssistantInputError): Int = when (error) {
+        HomeAssistantInputError.URL_EMPTY -> R.string.ha_error_url_empty
+        HomeAssistantInputError.URL_TOO_LONG -> R.string.ha_error_url_too_long
+        HomeAssistantInputError.URL_INVALID -> R.string.ha_error_url
+        HomeAssistantInputError.TOKEN_TOO_LONG -> R.string.ha_error_token_too_long
+        HomeAssistantInputError.TOKEN_BEARER_PREFIX -> R.string.ha_error_token_bearer
+        HomeAssistantInputError.TOKEN_FORMAT -> R.string.ha_error_token_format
+    }
+
     private fun stopEngineIfRunning(): Boolean {
         val assistant = assistantService ?: return false
         if (assistant.currentSnapshot().phase == AssistantService.Phase.IDLE) return false

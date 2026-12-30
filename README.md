@@ -30,8 +30,8 @@ VITS и управлением умным домом через MCP: тесто�
 **[v0.7.0](https://github.com/serrov/GigaEdgeAndroid/releases/tag/v0.7.0)** и лежит в репозитории:
 
 - **Скачать:** [GigaEdgeAndroid-0.7.0.apk (GitHub Releases)](https://github.com/serrov/GigaEdgeAndroid/releases/download/v0.7.0/GigaEdgeAndroid-0.7.0.apk)
-  (зеркало: [dist/GigaEdgeAndroid-0.7.0.apk](dist/GigaEdgeAndroid-0.7.0.apk)) — **71 812 970 байт** (~68,5 МиБ)
-- **SHA-256:** `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`
+  (зеркало: [dist/GigaEdgeAndroid-0.7.0.apk](dist/GigaEdgeAndroid-0.7.0.apk)) — **72 102 243 байта** (~68,8 МиБ)
+- **SHA-256:** `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`
   (также в [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt))
 - `versionCode 8` / `versionName 0.7.0`, `arm64-v8a`, Android 13+ (API 31+), `targetSdk 34`, `compileSdk 35`
 - подписан стандартным debug-ключом (`CN=Android Debug`) — достаточно для ручной установки; для Google Play
@@ -70,7 +70,7 @@ VITS и управлением умным домом через MCP: тесто�
 
 ```powershell
 Get-FileHash .\GigaEdgeAndroid-0.7.0.apk -Algorithm SHA256
-# Должно совпасть с 01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c
+# Должно совпасть с b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541
 Get-Content .\dist\SHA256SUMS.txt
 ```
 
@@ -332,6 +332,9 @@ Gradle по умолчанию ищет runtime SDK в `../giga-edge-sdk/build_a
    температуры) — компактная LLM имеет контекст 3072 токена.
 3. В приложении: прокрутите главный экран → **«Настройки Home Assistant…»** → укажите MCP URL вместо placeholder
    `https://ha.example.com/api/mcp/assist`, вставьте токен, включите **Connect to Home Assistant**, сохраните.
+   При сохранении URL и токен проверяются: URL должен быть `http(s)://` с хостом и путём (без пробелов,
+   логина/пароля и фрагмента), токен — Long-Lived Access Token в формате JWT из трёх частей (без префикса
+   `Bearer` и пробелов). Некорректные значения не сохраняются, показывается понятная ошибка.
 4. На главном экране **«Запустить»**; на экране HA отображаются состояние, tools и сущности. Для отключения —
    **«Отключить и удалить токен»**.
 
