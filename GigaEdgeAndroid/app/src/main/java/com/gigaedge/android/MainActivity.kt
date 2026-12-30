@@ -27,8 +27,8 @@ import com.gigaedge.android.history.CommandHistoryRepository
 import com.gigaedge.android.models.ModelStorage
 import com.gigaedge.android.settings.AssistantSettings
 import com.gigaedge.android.settings.AssistantSettingsRepository
-import com.gigaedge.android.settings.DialogSettingsActivity
 import com.gigaedge.android.settings.ReplyOutputMode
+import com.gigaedge.android.settings.ReplyStyle
 import com.gigaedge.android.settings.RoomSettingsActivity
 import com.gigaedge.android.settings.SettingsActivity
 import com.gigaedge.android.settings.VoiceSettingsActivity
@@ -43,6 +43,7 @@ class MainActivity : Activity() {
 
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
+    private lateinit var wakeIndicatorText: TextView
     private lateinit var statusProgress: ProgressBar
     private lateinit var modelModeText: TextView
     private lateinit var integrationText: TextView
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     private var state: ShellState = ShellState.IDLE
     private var errorMessage: String? = null
     private var lastEnhanceState: EnhanceState? = null
+    private var wakeDetected = false
 
     private val snapshotListener = AssistantService.UiListener { snapshot -> applySnapshot(snapshot) }
 
@@ -100,6 +102,7 @@ class MainActivity : Activity() {
 
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
+        wakeIndicatorText = findViewById(R.id.wakeIndicatorText)
         statusProgress = findViewById(R.id.statusProgress)
         modelModeText = findViewById(R.id.modelModeText)
         integrationText = findViewById(R.id.integrationText)
@@ -201,6 +204,7 @@ class MainActivity : Activity() {
             AssistantService.Phase.ERROR -> ShellState.ERROR
         }
         errorMessage = snapshot.error
+        wakeDetected = snapshot.wakeDetected
 
         transcriptText.text = snapshot.transcript?.takeIf { it.isNotBlank() }
             ?: getString(R.string.activity_command_empty)
@@ -233,12 +237,30 @@ class MainActivity : Activity() {
         val settings = if (active) assistantService?.activeSettingsSnapshot() else null
         val s = settings ?: AssistantSettingsRepository.load(this)
         quickRoomValue.text = s.roomName?.takeIf { it.isNotBlank() } ?: getString(R.string.quick_room_none)
-        quickReplyValue.setText(
+        val modeLabel = getString(
             when (s.replyOutputMode) {
                 ReplyOutputMode.VOICE -> R.string.reply_mode_voice_short
                 ReplyOutputMode.BEEP -> R.string.reply_mode_beep_short
                 ReplyOutputMode.SILENT -> R.string.reply_mode_silent_short
             }
+        )
+        val styleLabel = getString(
+            when (s.replyStyle) {
+                ReplyStyle.SHORT -> R.string.settings_style_short
+                ReplyStyle.NORMAL -> R.string.settings_style_normal
+                ReplyStyle.DETAILED -> R.string.settings_style_detailed
+            }
+        )
+        val continuationLabel = if (s.conversationContinuationEnabled) {
+            getString(R.string.summary_continuation_on, s.conversationWindowSeconds)
+        } else {
+            getString(R.string.summary_continuation_off)
+        }
+        quickReplyValue.text = getString(
+            R.string.summary_voice_format,
+            modeLabel,
+            styleLabel,
+            continuationLabel,
         )
         quickWakeValue.text = getString(R.string.quick_wake_format, wakePresetLabel(s.wakeSensitivity))
     }
@@ -407,6 +429,11 @@ class MainActivity : Activity() {
         }
         statusText.setText(statusRes)
         statusDot.backgroundTintList = ColorStateList.valueOf(getColor(dotColor))
+        wakeIndicatorText.visibility = if (state == ShellState.RUNNING && wakeDetected) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
         modelModeText.setText(modelRes)
         statusProgress.visibility = if (state == ShellState.LOADING) View.VISIBLE else View.GONE
         pausedHintText.visibility = if (state == ShellState.PAUSED) View.VISIBLE else View.GONE

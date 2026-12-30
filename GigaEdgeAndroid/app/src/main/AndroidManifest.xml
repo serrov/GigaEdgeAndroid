@@ -62,11 +62,6 @@
             android:label="@string/settings_row_wake" />
 
         <activity
-            android:name=".settings.DialogSettingsActivity"
-            android:exported="false"
-            android:label="@string/settings_row_dialog" />
-
-        <activity
             android:name=".settings.RoomSettingsActivity"
             android:exported="false"
             android:label="@string/settings_row_room" />

@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Giga Edge</string>
-    <string name="action_start">Запустить</string>
-    <string name="action_stop">Остановить</string>
-    <string name="error_detail">Ошибка: %1$s</string>
     <string name="error_unknown">неизвестная ошибка</string>
 
     <string name="notif_channel_name">Giga Edge: прослушивание</string>
@@ -32,9 +29,7 @@
 
     <string name="mic_level_format">Уровень микрофона: %1$d/100</string>
 
-    <string name="test_mcp_switch">Включить Test MCP (virtual_house)</string>
     <string name="test_mcp_url_hint">http://192.168.1.50:8124/api/mcp/assist</string>
-    <string name="test_mcp_status_off">Выключено: локальный диалог без инструментов и без сети (этап 7).</string>
     <string name="test_mcp_status_bad_url">Включено, но URL некорректен: нужен http://IP:порт/путь, например http://192.168.1.50:8124/api/mcp/assist (без логина и токена).</string>
     <string name="test_mcp_error_url">Некорректный Test MCP URL: укажите http://IP:порт/api/mcp/assist (без логина и токена) или выключите Test MCP.</string>
 
@@ -49,8 +44,6 @@
     <string name="ha_url_hint">https://ha.example.com/api/mcp/assist</string>
     <string name="ha_token_label">Long-Lived Access Token</string>
     <string name="ha_token_hint">Вставьте токен (после сохранения не показывается)</string>
-    <string name="ha_token_state_saved">Токен сохранён в зашифрованном виде (Android Keystore, AES-GCM). Введите новый, только чтобы заменить.</string>
-    <string name="ha_token_state_none">Токен не сохранён.</string>
     <string name="ha_security_note_short">Токен хранится в Android Keystore. Он не отображается повторно и не попадает в логи.</string>
     <string name="ha_save">Сохранить</string>
     <string name="ha_test_connection">Проверить подключение</string>
@@ -142,7 +135,7 @@
     <string name="model_state_ready">Модель готова</string>
     <string name="model_state_error">Ошибка модели</string>
     <string name="quick_room_title">Комната</string>
-    <string name="quick_reply_title">Ответ</string>
+    <string name="quick_reply_title">Голос и сигналы</string>
     <string name="quick_wake_title">Ключевая фраза</string>
     <string name="quick_room_none">Не задана</string>
     <string name="quick_wake_phrase">Гига Ёж</string>
@@ -167,7 +160,6 @@
     <string name="settings_row_voice">Голос и сигналы</string>
     <string name="settings_row_audio">Аудио и Enhance</string>
     <string name="settings_row_wake">Ключевая фраза</string>
-    <string name="settings_row_dialog">Диалог</string>
     <string name="settings_row_room">Комната</string>
     <string name="settings_row_ha">Home Assistant</string>
     <string name="settings_row_test_mcp">Тестовый MCP</string>
@@ -184,7 +176,8 @@
     <string name="summary_audio_norm">Шумоподавление: выкл · Нормализация: вкл</string>
     <string name="summary_audio_both">Шумоподавление: вкл · Нормализация: вкл</string>
     <string name="summary_wake_format">Гига Ёж · %1$s</string>
-    <string name="summary_dialog_format">%1$s · Продолжение: %2$s</string>
+    <string name="summary_voice_format">%1$s · %2$s · Диалог: %3$s</string>
+    <string name="wake_indicator_triggered">Сработала ключевая фраза «Гига Ёж»</string>
     <string name="summary_continuation_off">выкл</string>
     <string name="summary_continuation_on">%1$d с</string>
     <string name="summary_history_off">Выключен</string>
@@ -244,17 +237,15 @@
     <string name="settings_reset_done_offline">Настройки сброшены к значениям по умолчанию и будут применены при следующем запуске ассистента.</string>
     <string name="settings_reset_error">Не удалось сбросить настройки: %1$s</string>
     <string name="settings_reply_title">Режим ответа</string>
-    <string name="settings_reply_note">Голосовой ответ озвучивает ответ через TTS. Сигналы заменяют речь короткими тонами. Без звука — только текст в интерфейсе.</string>
+    <string name="settings_reply_note_short">Голос — TTS, сигналы — короткие тоны, без звука — только текст.</string>
     <string name="settings_reply_voice">Голосовой ответ</string>
     <string name="settings_reply_beep">Сигналы</string>
     <string name="settings_reply_silent">Без звука</string>
     <string name="settings_reply_beep_legend">Сигналы: успех — один короткий тон; ошибка — два низких нисходящих тона; уточнение — два восходящих тона.</string>
-    <string name="settings_reply_saved">Режим ответа сохранён.</string>
     <string name="settings_reply_saved_restart">Режим ответа сохранён. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
     <string name="settings_reply_saved_offline">Режим ответа сохранён и будет применён при следующем запуске ассистента.</string>
     <string name="settings_reply_error_save">Не удалось сохранить режим ответа: %1$s</string>
     <string name="settings_style_title">Стиль ответов</string>
-    <string name="settings_style_note">Влияет на формулировку ответа локальной LLM и Home Assistant MCP; команды и tool calls не меняются.</string>
     <string name="settings_style_short">Кратко</string>
     <string name="settings_style_normal">Обычный</string>
     <string name="settings_style_detailed">Подробно</string>
@@ -262,7 +253,6 @@
     <string name="settings_style_saved_offline">Стиль ответов сохранён и будет применён при следующем запуске ассистента.</string>
     <string name="settings_style_error_save">Не удалось сохранить стиль ответов: %1$s</string>
     <string name="settings_room_title">Комната телефона</string>
-    <string name="settings_room_note">Комната из каталога подключённого MCP используется как current_room для команд без указания помещения. Явно названная в фразе комната имеет приоритет.</string>
     <string name="settings_room_none">Не задавать комнату</string>
     <string name="settings_room_status_no_mcp">MCP не подключён. Показана последняя сохранённая комната; список комнат появится после подключения к Test MCP или Home Assistant.</string>
     <string name="settings_room_status_no_saved">MCP не подключён. Сохранённая комната не выбрана.</string>
@@ -273,25 +263,21 @@
     <string name="settings_room_saved_missing_option">%1$s (не найдена в каталоге)</string>
     <string name="settings_room_refresh">Обновить список комнат</string>
     <string name="settings_room_save">Сохранить комнату</string>
-    <string name="settings_room_saved">Настройка комнаты сохранена.</string>
     <string name="settings_room_saved_restart">Настройка комнаты сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
     <string name="settings_room_error_save">Не удалось сохранить настройки комнаты: %1$s</string>
     <string name="settings_room_saved_offline">Настройка комнаты сохранена и будет применена при следующем запуске ассистента.</string>
     <string name="assistant_runtime_config_error">Не удалось подготовить конфигурацию ассистента: %1$s</string>
     <string name="continuation_status_format">Продолжение диалога · осталось %1$d с</string>
     <string name="settings_continuation_title">Продолжение диалога</string>
-    <string name="settings_continuation_note">После успешного ответа ассистент временно принимает следующую команду без повторного произнесения Wake Word. Уточняющий вопрос всегда продолжается по логике ассистента.</string>
     <string name="settings_continuation_switch">Продолжать диалог без повторного Wake Word</string>
     <string name="settings_continuation_window_label">Окно продолжения</string>
     <string name="settings_continuation_window_5">5 секунд</string>
     <string name="settings_continuation_window_10">10 секунд</string>
     <string name="settings_continuation_window_20">20 секунд</string>
-    <string name="settings_continuation_saved">Настройка продолжения диалога сохранена.</string>
     <string name="settings_continuation_saved_restart">Настройка продолжения диалога сохранена. Изменение вступит в силу после перезапуска ассистента (Остановить → Запустить).</string>
     <string name="settings_continuation_saved_offline">Настройка продолжения диалога сохранена и будет применена при следующем запуске ассистента.</string>
     <string name="settings_continuation_error_save">Не удалось сохранить настройку продолжения диалога: %1$s</string>
     <string name="settings_wake_title">Чувствительность Wake Word</string>
-    <string name="settings_wake_note">Пресет меняет реальный порог threshold и sub_threshold класса wake в spotter (config.gigaedge.spotter.yaml). Низкая — меньше ложных срабатываний, высокая — чувствительнее к тихой речи. Изменение применяется после перезапуска ассистента.</string>
     <string name="settings_wake_low">Низкая — меньше ложных срабатываний</string>
     <string name="settings_wake_normal">Обычная — штатное поведение модели (по умолчанию)</string>
     <string name="settings_wake_high">Высокая — чувствительнее к тихой речи</string>
@@ -313,7 +299,6 @@
     <string name="settings_style_note_short">Влияет на формулировку ответа; команды и инструменты не меняются.</string>
     <string name="settings_continuation_note_short">После ответа можно продолжить без повторного Wake Word.</string>
     <string name="settings_room_note_short">Комната из подключённого MCP для команд без указания помещения.</string>
-    <string name="settings_audio_note">GigaEdge Enhance обрабатывает входной поток микрофона (16 кГц, моно, PCM16) до передачи в Giga Edge. По умолчанию оба режима выключены; при выключении используется исходный PCM без изменений. Переключатели применяются без перезапуска ассистента.</string>
     <string name="settings_audio_noise_switch">Шумоподавление (GigaEdge Enhance, quality48)</string>
     <string name="settings_audio_normalization_switch">Нормализация громкости (Enhance)</string>
     <string name="settings_audio_model_installed">Модель Enhance (quality48): установлена — встроена в APK отдельным model AAR, %1$s.</string>
@@ -337,7 +322,6 @@
     <string name="reply_mode_silent_short">Без звука</string>
 
     <string name="diagnostics_title">Диагностика</string>
-    <string name="diagnostics_subtitle">Аудиотест и системные показатели. Экран не сохраняет аудио и не хранит transcript/ответы.</string>
     <string name="diagnostics_system_title">Системные показатели</string>
     <string name="diagnostics_system_note">Sampling каждые 2,5 с при открытом экране; недоступные датчики — N/A.</string>
     <string name="diagnostics_chart_caption">История: CPU % (синий) и PSS (зелёный, масштаб по максимуму)</string>

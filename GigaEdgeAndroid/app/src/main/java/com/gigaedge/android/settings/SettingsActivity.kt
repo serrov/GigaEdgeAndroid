@@ -50,11 +50,21 @@ class SettingsActivity : AssistantBoundActivity() {
         connectionsGroup.removeAllViews()
         systemGroup.removeAllViews()
 
+        val continuationSummary = if (settings.conversationContinuationEnabled) {
+            getString(R.string.summary_continuation_on, settings.conversationWindowSeconds)
+        } else {
+            getString(R.string.summary_continuation_off)
+        }
         SettingsRowHelper.addRow(
             behaviorGroup,
             R.drawable.ic_bell,
             getString(R.string.settings_row_voice),
-            getString(replyModeLabel(settings.replyOutputMode)),
+            getString(
+                R.string.summary_voice_format,
+                getString(replyModeLabel(settings.replyOutputMode)),
+                getString(styleLabel(settings.replyStyle)),
+                continuationSummary,
+            ),
         ) { startActivity(Intent(this, VoiceSettingsActivity::class.java)) }
 
         SettingsRowHelper.addRow(
@@ -70,22 +80,6 @@ class SettingsActivity : AssistantBoundActivity() {
             getString(R.string.settings_row_wake),
             getString(R.string.summary_wake_format, wakePresetLabel(settings.wakeSensitivity)),
         ) { startActivity(Intent(this, WakeWordSettingsActivity::class.java)) }
-
-        val continuation = if (settings.conversationContinuationEnabled) {
-            getString(R.string.summary_continuation_on, settings.conversationWindowSeconds)
-        } else {
-            getString(R.string.summary_continuation_off)
-        }
-        SettingsRowHelper.addRow(
-            behaviorGroup,
-            R.drawable.ic_chat,
-            getString(R.string.settings_row_dialog),
-            getString(
-                R.string.summary_dialog_format,
-                getString(styleLabel(settings.replyStyle)),
-                continuation,
-            ),
-        ) { startActivity(Intent(this, DialogSettingsActivity::class.java)) }
 
         SettingsRowHelper.addRow(
             behaviorGroup,

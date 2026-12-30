@@ -92,6 +92,27 @@
                 </LinearLayout>
 
                 <TextView
+                    android:id="@+id/wakeIndicatorText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_chip"
+                    android:backgroundTint="@color/wake_badge_background"
+                    android:drawableStart="@drawable/ic_waveform"
+                    android:drawablePadding="6dp"
+                    android:drawableTint="@color/accent"
+                    android:gravity="center_vertical"
+                    android:accessibilityLiveRegion="polite"
+                    android:paddingStart="@dimen/chip_padding_h"
+                    android:paddingTop="@dimen/chip_padding_v"
+                    android:paddingEnd="@dimen/chip_padding_h"
+                    android:paddingBottom="@dimen/chip_padding_v"
+                    android:text="@string/wake_indicator_triggered"
+                    android:textColor="@color/accent"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/modelModeText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -268,7 +289,7 @@
                         android:layout_width="@dimen/row_icon_size"
                         android:layout_height="@dimen/row_icon_size"
                         android:importantForAccessibility="no"
-                        android:src="@drawable/ic_volume"
+                        android:src="@drawable/ic_bell"
                         android:tint="@color/on_surface_secondary" />
 
                     <TextView
@@ -286,7 +307,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:ellipsize="end"
-                        android:maxLines="1"
+                        android:gravity="end"
+                        android:maxLines="2"
                         android:text="@string/reply_mode_voice_short"
                         android:textColor="@color/on_surface_secondary"
                         android:textSize="13sp" />

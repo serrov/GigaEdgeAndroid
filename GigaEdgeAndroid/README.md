@@ -117,16 +117,19 @@ Android-приложение (arm64-v8a, Android 13+; тестировалось
 - Верхний уровень: `MainActivity` («Ассистент»), `DiagnosticsActivity` («Диагностика»), `settings.SettingsActivity`
   («Настройки») с общей нижней панелью `view_bottom_nav.xml` / `BottomNavHelper` (стандартные View, без AndroidX).
 - `MainActivity` компактный: header с `settingsIconButton`, карточка статуса с одной `primaryActionButton`
-  (`Запустить`/`Остановить`/`Загрузка…`/`Повторить`), `modelModeText`, `integrationText`, `engineLevelBar`,
+  (`Запустить`/`Остановить`/`Загрузка…`/`Повторить`), `wakeIndicatorText` («Сработала ключевая фраза «Гига Ёж»»
+  при `snapshot.wakeDetected && phase RUNNING`), `modelModeText`, `integrationText`, `engineLevelBar`,
   быстрые строки `quickRoomRow`/`quickReplyRow`/`quickWakeRow` → `RoomSettingsActivity`/`VoiceSettingsActivity`/
-  `WakeWordSettingsActivity`, карточка последней активности (`transcriptText`/`replyText`/`historyLink`).
-  Permission flow `RECORD_AUDIO`/`POST_NOTIFICATIONS` для запуска сервиса сохранён.
+  `WakeWordSettingsActivity` (в `quickReplyValue` сводка `режим · стиль · Диалог: N с`), карточка последней
+  активности (`transcriptText`/`replyText`/`historyLink`). Permission flow `RECORD_AUDIO`/`POST_NOTIFICATIONS`
+  для запуска сервиса сохранён.
 - `settings.SettingsActivity` — хаб из трёх групп (`settingsBehaviorGroup`, `settingsConnectionsGroup`,
   `settingsSystemGroup`), строки добавляются `SettingsRowHelper` через `item_settings_row.xml`; подэкраны:
-  `VoiceSettingsActivity`, `AudioSettingsActivity`, `WakeWordSettingsActivity`, `DialogSettingsActivity`,
-  `RoomSettingsActivity`, `TestMcpSettingsActivity`, `AboutActivity` (все `exported=false` в manifest; общий
-  `view_screen_header.xml` + `ScreenHeaderHelper`). `AssistantBoundActivity` инкапсулирует bind/unbind
-  `AssistantService` и listener строго в `onStart`/`onStop`.
+  `VoiceSettingsActivity` (режим ответа + стиль ответов + продолжение диалога), `AudioSettingsActivity`,
+  `WakeWordSettingsActivity`, `RoomSettingsActivity`, `TestMcpSettingsActivity`, `AboutActivity` (все
+  `exported=false` в manifest; общий `view_screen_header.xml` + `ScreenHeaderHelper`). Отдельный экран «Диалог»
+  и `DialogSettingsActivity` удалены. `AssistantBoundActivity` инкапсулирует bind/unbind `AssistantService` и
+  listener строго в `onStart`/`onStop`.
 - Home Assistant (`activity_ha_settings.xml`): короткий статус с `haStatusIcon`, `Switch` «Подключить Home Assistant»,
   URL/токен, короткий статус токена и заметка о Keystore, кнопки «Проверить подключение»/«Сохранить»/«Отключить и
   удалить токен», сворачиваемый блок `haToolsToggle`/`haToolsContainer` (по умолчанию свёрнут). Сохранены
@@ -138,11 +141,18 @@ Android-приложение (arm64-v8a, Android 13+; тестировалось
   `shutdown()` в onDestroy; системные метрики/график/латентность/экспорт сохранены.
 - History: opt-in/retention перенесены в `CommandHistoryActivity` (сворачиваемая строка `historySettingsToggle`);
   ключи prefs и логика не изменены.
-- Ресурсы: `dimens.xml`, `status_warning`/`chip_background`, стиль `SettingsSectionHeader`, 20+ VectorDrawable 24×24;
-  удалены 76 неиспользуемых строк и `ic_warning.xml`. Ключи SharedPreferences, `applicationId`, подпись и
-  `versionCode/versionName` не менялись.
+- Ресурсы: `dimens.xml`, `status_warning`/`chip_background`/`wake_badge_background`, стиль `SettingsSectionHeader`,
+  20+ VectorDrawable 24×24; удалены неиспользуемые строки (76 + 19 после слияния «Диалога» с «Голосом и сигналами»)
+  и `ic_warning.xml`/`ic_chat.xml`. Ключи SharedPreferences, `applicationId`, подпись и `versionCode/versionName`
+  не менялись.
+- `ReplyStylePrompts` использует контрастные формулировки для `SHORT`/`NORMAL`/`DETAILED`; выбор сохраняется
+  в `assistant_prefs` (`reply_style`) и при следующем запуске попадает в `config.gigaedge.mcp.yaml` (ко всем
+  `persona_system_prompt.prompts` и `default`) или `config.gigaedge.local.yaml` (`request.params.system_prompt`).
 - Проверки на POCO: см. `../PROGRESS.md` (раздел «UI/UX-редизайн») и `../logs/ui-redesign/summary.md`; не проверены
-  TalkBack, масштаб шрифта 1.3x, landscape всех подэкранов, Stop из уведомления и полный голосовой сценарий.
+  TalkBack, масштаб шрифта 1.3x, landscape всех подэкранов, реальное срабатывание Wake Word в финальной сборке и
+  полный голосовой сценарий. Индикатор Wake Word проверен через временную эмуляцию `RUNNING` (в финале используется
+  `snapshot.wakeDetected`). Фактическое влияние стиля на ответы компактной 160M модели ограничено (склонна к кратким
+  ответам), но смена промпта и конфига подтверждена.
 
 ### AndroidManifest и permissions
 

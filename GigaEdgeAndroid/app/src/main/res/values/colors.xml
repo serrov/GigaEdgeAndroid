@@ -11,4 +11,5 @@
     <color name="status_warning">#B45309</color>
     <color name="status_error">#B91C1C</color>
     <color name="chip_background">#EEF2FA</color>
+    <color name="wake_badge_background">#E3ECFF</color>
 </resources>
