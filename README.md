@@ -30,8 +30,8 @@ VITS и управлением умным домом через MCP: тесто�
 **[v0.7.0](https://github.com/serrov/GigaEdgeAndroid/releases/tag/v0.7.0)** и лежит в репозитории:
 
 - **Скачать:** [GigaEdgeAndroid-0.7.0.apk (GitHub Releases)](https://github.com/serrov/GigaEdgeAndroid/releases/download/v0.7.0/GigaEdgeAndroid-0.7.0.apk)
-  (зеркало: [dist/GigaEdgeAndroid-0.7.0.apk](dist/GigaEdgeAndroid-0.7.0.apk)) — **72 102 243 байта** (~68,8 МиБ)
-- **SHA-256:** `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`
+  (зеркало: [dist/GigaEdgeAndroid-0.7.0.apk](dist/GigaEdgeAndroid-0.7.0.apk)) — **72 137 007 байт** (~68,8 МиБ)
+- **SHA-256:** `d7b0968bb3bab8380f281282d815be4b0f5b7d9a92b145b6746261ff021855d6`
   (также в [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt))
 - `versionCode 8` / `versionName 0.7.0`, `arm64-v8a`, Android 13+ (API 31+), `targetSdk 34`, `compileSdk 35`
 - подписан стандартным debug-ключом (`CN=Android Debug`) — достаточно для ручной установки; для Google Play
@@ -70,7 +70,7 @@ VITS и управлением умным домом через MCP: тесто�
 
 ```powershell
 Get-FileHash .\GigaEdgeAndroid-0.7.0.apk -Algorithm SHA256
-# Должно совпасть с b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541
+# Должно совпасть с d7b0968bb3bab8380f281282d815be4b0f5b7d9a92b145b6746261ff021855d6
 Get-Content .\dist\SHA256SUMS.txt
 ```
 
@@ -335,6 +335,10 @@ Gradle по умолчанию ищет runtime SDK в `../giga-edge-sdk/build_a
    При сохранении URL и токен проверяются: URL должен быть `http(s)://` с хостом и путём (без пробелов,
    логина/пароля и фрагмента), токен — Long-Lived Access Token в формате JWT из трёх частей (без префикса
    `Bearer` и пробелов). Некорректные значения не сохраняются, показывается понятная ошибка.
+   Кнопка **«Проверить подключение»** выполняет реальный MCP-запрос `initialize → notifications/initialized →
+   tools/list` (Streamable HTTP, с тем же CA bundle для HTTPS) и показывает результат: имя/версию сервера,
+   protocol и число tools либо конкретную причину ошибки (401/403/404, редирект, TLS, таймаут, сеть, ошибка MCP,
+   неверный формат ответа). Токен из поля или сохранённый в Android Keystore при проверке не логируется.
 4. На главном экране **«Запустить»**; на экране HA отображаются состояние, tools и сущности. Для отключения —
    **«Отключить и удалить токен»**.
 

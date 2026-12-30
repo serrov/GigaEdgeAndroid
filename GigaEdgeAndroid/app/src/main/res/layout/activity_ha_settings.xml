@@ -160,10 +160,20 @@
                 android:textSize="13sp" />
 
             <Button
-                android:id="@+id/haSaveButton"
+                android:id="@+id/haTestButton"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
+                android:minHeight="56dp"
+                android:text="@string/ha_test_connection"
+                android:textAllCaps="false"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/haSaveButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:minHeight="56dp"
                 android:text="@string/ha_save"
                 android:textAllCaps="false"

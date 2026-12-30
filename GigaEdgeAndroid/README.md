@@ -130,7 +130,7 @@ Android-приложение (arm64-v8a, Android 13+; тестировалось
   модели из backup (82 файла, 604 МиБ) движок стартует в локальном режиме; `BEEP + Enhance` — 3 цикла Start/Stop без
   `FATAL`, каждый Stop закрывает Processor и освобождает AudioRecord; кнопка сброса настроек возвращает дефолты.
 - Статические проверки: `aapt2 dump badging/permissions`, `llvm-readelf` (5 `.so` — ELF64 AArch64), только `arm64-v8a`,
-  APK 72 102 243 байта, SHA-256 `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`.
+  APK 72 137 007 байт, SHA-256 `d7b0968bb3bab8380f281282d815be4b0f5b7d9a92b145b6746261ff021855d6`.
 - **Не завершено:** 60-минутный фоновый тест (20 VOICE + 20 BEEP + 20 BEEP+Enhance), 30-минутный soak Enhance, акустические
   20 фраз/сценарий on/off, калибровка Wake Word 30 попыток/пресет, голосовые циклы VOICE/BEEP/SILENT.
 - Публичный APK 0.6.1 подписан другим debug-ключом, чем 0.7.0; обновление поверх него требует удаления и переустановки.
@@ -138,6 +138,13 @@ Android-приложение (arm64-v8a, Android 13+; тестировалось
   (`HomeAssistantInputValidator`): URL — `http(s)://` с хостом и путём, без пробелов, логина/пароля и фрагмента;
   токен — JWT из трёх частей без префикса `Bearer` и пробелов. Некорректные значения не сохраняются и не пишутся в
   лог; в `HomeAssistantSettings.saveToken` проверка продублирована как защита от прямого вызова.
+- Кнопка **«Проверить подключение»** (`HomeAssistantConnectionTester` + `AndroidMcpHttpTransport`) выполняет
+  MCP handshake `initialize → notifications/initialized → tools/list` по Streamable HTTP (JSON или SSE-ответ,
+  заголовок `Mcp-Session-Id`, `Authorization: Bearer` только при наличии токена; для HTTPS — CA bundle
+  `assets/cacert.pem`). Результат: имя/версия сервера, protocol, число tools или ошибка (`HTTP 401/403/404`,
+  редирект, TLS, таймаут, сеть, ошибка MCP, невалидный ответ). Проверка идёт в фоновом потоке, не запускает
+  голосовой движок, не сохраняет настройки и не логирует токен/тело ответа (в лог — только success/error/http/tools
+  и безопасный endpoint).
 
 ## Что уже есть
 

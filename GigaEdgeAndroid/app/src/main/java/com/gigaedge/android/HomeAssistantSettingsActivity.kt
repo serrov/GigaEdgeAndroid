@@ -35,6 +35,7 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var haUrlInput: EditText
     private lateinit var haTokenInput: EditText
     private lateinit var haTokenStateText: TextView
+    private lateinit var haTestButton: Button
     private lateinit var haSaveButton: Button
     private lateinit var haDisconnectButton: Button
     private lateinit var haBackButton: Button
@@ -45,6 +46,7 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
 
     private var assistantService: AssistantService? = null
     private var serviceBound = false
+    private var connectionTestRunning = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val pollRunnable = object : Runnable {
@@ -82,6 +84,7 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
         haUrlInput = findViewById(R.id.haUrlInput)
         haTokenInput = findViewById(R.id.haTokenInput)
         haTokenStateText = findViewById(R.id.haTokenStateText)
+        haTestButton = findViewById(R.id.haTestButton)
         haSaveButton = findViewById(R.id.haSaveButton)
         haDisconnectButton = findViewById(R.id.haDisconnectButton)
         haBackButton = findViewById(R.id.haBackButton)
@@ -98,6 +101,7 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
         haUrlInput.setText(HomeAssistantSettings.displayUrl(this))
         updateTokenState()
 
+        haTestButton.setOnClickListener { testConnection() }
         haSaveButton.setOnClickListener { saveSettings() }
         haDisconnectButton.setOnClickListener { disconnectIntegration() }
         haBackButton.setOnClickListener { finish() }
@@ -151,7 +155,108 @@ class HomeAssistantSettingsActivity : Activity(), AssistantService.UiListener {
         refreshConnectionState()
     }
 
-    // ---- Сохранение / отключение ----
+    // ---- Проверка подключения / сохранение / отключение ----
+
+    private fun testConnection() {
+        if (connectionTestRunning) return
+        val url = haUrlInput.text.toString().trim()
+        HomeAssistantInputValidator.validateUrl(url)?.let { error ->
+            showActionStatus(getString(haInputErrorMessage(error)), true)
+            return
+        }
+        val enteredToken = haTokenInput.text.toString().trim()
+        if (enteredToken.isNotEmpty()) {
+            HomeAssistantInputValidator.validateToken(enteredToken)?.let { error ->
+                showActionStatus(getString(haInputErrorMessage(error)), true)
+                return
+            }
+        }
+        val hadSignedToken = HomeAssistantSettings.hasToken(this)
+        val token = when {
+            enteredToken.isNotEmpty() -> enteredToken
+            hadSignedToken -> HomeAssistantSettings.loadToken(this)
+            else -> null
+        }
+        if (token.isNullOrBlank()) {
+            val messageRes = if (hadSignedToken) R.string.ha_error_token_load else R.string.ha_error_token_required
+            showActionStatus(getString(messageRes), true)
+            return
+        }
+
+        connectionTestRunning = true
+        haTestButton.isEnabled = false
+        showActionStatus(getString(R.string.ha_test_in_progress), false)
+        val appContext = applicationContext
+        Thread({
+            val transport = AndroidMcpHttpTransport(appContext)
+            val result = HomeAssistantConnectionTester.test(url, token, transport)
+            Log.i(
+                TAG,
+                "HA connection check: success=${result.success} error=${result.error} " +
+                    "http=${result.httpStatus} tools=${result.toolsCount} " +
+                    "endpoint=${HomeAssistantSettings.safeEndpoint(url)}"
+            )
+            runOnUiThread {
+                connectionTestRunning = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                haTestButton.isEnabled = true
+                showActionStatus(formatConnectionTestResult(result), !result.success)
+            }
+        }, "GigaEdgeHaCheck").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun formatConnectionTestResult(result: HaConnectionTestResult): String {
+        if (result.success) {
+            val server = listOfNotNull(
+                result.serverName?.takeIf { it.isNotBlank() },
+                result.serverVersion?.takeIf { it.isNotBlank() },
+            ).joinToString(" ").ifBlank { "MCP-сервер" }
+            return getString(
+                R.string.ha_test_success,
+                server,
+                result.protocolVersion ?: "?",
+                result.toolsCount ?: 0,
+            )
+        }
+        val detail = result.detail?.takeIf { it.isNotBlank() }
+        val detailSuffix = detail?.let { " ($it)" }.orEmpty()
+        return when (result.error) {
+            HaConnectionTestError.INVALID_URL -> getString(R.string.ha_error_url)
+            HaConnectionTestError.TOKEN_UNAVAILABLE -> getString(R.string.ha_test_error_token_unavailable)
+            HaConnectionTestError.NETWORK_ERROR -> getString(R.string.ha_test_error_network, detailSuffix)
+            HaConnectionTestError.TIMEOUT -> getString(R.string.ha_test_error_timeout, detailSuffix)
+            HaConnectionTestError.TLS_ERROR -> getString(R.string.ha_test_error_tls, detailSuffix)
+            HaConnectionTestError.HTTP_UNAUTHORIZED -> getString(R.string.ha_test_error_401, detailSuffix)
+            HaConnectionTestError.HTTP_FORBIDDEN -> getString(R.string.ha_test_error_403, detailSuffix)
+            HaConnectionTestError.HTTP_NOT_FOUND -> getString(R.string.ha_test_error_404, detailSuffix)
+            HaConnectionTestError.REDIRECT -> getString(
+                R.string.ha_test_error_redirect,
+                result.httpStatus ?: 0,
+                detailSuffix,
+            )
+            HaConnectionTestError.HTTP_ERROR -> getString(
+                R.string.ha_test_error_http,
+                result.httpStatus ?: 0,
+                detail?.let { ": $it" }.orEmpty(),
+            )
+            HaConnectionTestError.INVALID_RESPONSE -> getString(
+                R.string.ha_test_error_invalid_response,
+                detailSuffix,
+            )
+            HaConnectionTestError.MCP_ERROR -> getString(
+                R.string.ha_test_error_mcp,
+                detail ?: getString(R.string.error_unknown),
+            )
+            HaConnectionTestError.TOOLS_LIST_FAILED -> getString(
+                R.string.ha_test_error_tools,
+                detail ?: getString(R.string.error_unknown),
+            )
+            null -> getString(R.string.error_unknown)
+        }
+    }
 
     private fun saveSettings() {
         val url = haUrlInput.text.toString().trim()

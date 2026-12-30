@@ -7,8 +7,8 @@
 ### APK
 
 - Файл: `GigaEdgeAndroid-0.7.0.apk` (в `dist/` и ассетах релиза `v0.7.0`).
-- Размер: **72 102 243 байта** (~68,8 МиБ).
-- SHA-256: `b92e85493eab6752fd34553e7405cbd6c5fcad275862f4660ad9645099612541`.
+- Размер: **72 137 007 байт** (~68,8 МиБ).
+- SHA-256: `d7b0968bb3bab8380f281282d815be4b0f5b7d9a92b145b6746261ff021855d6`.
 - `versionCode 8` / `versionName 0.7.0`, `arm64-v8a`, Android 13+ (API 31+), `minSdk 31`, `targetSdk 34`,
   `compileSdk 35`.
 - Подпись: debug-ключ (`CN=Android Debug`, SHA-256 сертификата
@@ -36,6 +36,9 @@
 - Проверка MCP URL и Long-Lived Access Token Home Assistant при сохранении: URL `http(s)://` с хостом и путём
   (без пробелов/логина/фрагмента), токен — JWT из трёх частей без префикса `Bearer` и пробелов; некорректные
   значения не сохраняются.
+- Кнопка «Проверить подключение» в настройках Home Assistant: реальный MCP-запрос
+  `initialize → notifications/initialized → tools/list` по Streamable HTTP с диагностикой (сервер/версия/tools
+  или HTTP 401/403/404, редирект, TLS, таймаут, сеть, ошибка MCP/формата ответа).
 
 ### Совместимость и обновление
 
@@ -47,7 +50,7 @@
 
 ### Проверено
 
-- Unit-тесты: 128 тестов, 0 failures/errors (включая валидатор URL/токена Home Assistant).
+- Unit-тесты: 135 тестов, 0 failures/errors (включая валидатор URL/токена и MCP-проверку подключения Home Assistant).
 - Сборка `gradlew.bat testDebugUnitTest assembleDebug --console=plain` на Windows с NDK r29.
 - `aapt2 dump badging/permissions`, `llvm-readelf` (все 5 native .so — ELF64 AArch64), SHA-256.
 - POCO M4 Pro 4G: чистая установка, обновление поверх локальной 0.6.1-сборки с сохранением данных, 3 цикла
