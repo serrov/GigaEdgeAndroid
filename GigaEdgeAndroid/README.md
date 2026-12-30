@@ -1,6 +1,6 @@
-# GigaEdgeAndroid — локальный Giga Edge через JNI (этап 10)
+# GigaEdgeAndroid — локальный Giga Edge через JNI (версия 0.7.0)
 
-Android-приложение (arm64-v8a, Android 13+; тестировалось на POCO M4 Pro 4G): локальный голосовой движок Giga Edge с локальной LLM, постоянным прослушиванием в foreground-сервисе, тестовым MCP на виртуальном доме по LAN и подключением к настоящему Home Assistant MCP по HTTPS с защищённым хранением токена. Готовый APK для установки без сборки — в `..\dist\GigaEdgeAndroid-0.6.1.apk` (инструкция — в корневом [README.md](../README.md#установка-готового-apk-без-сборки)).
+Android-приложение (arm64-v8a, Android 13+; тестировалось на POCO M4 Pro 4G): локальный голосовой движок Giga Edge с локальной LLM, постоянным прослушиванием в foreground-сервисе, тестовым MCP на виртуальном доме по LAN, подключением к настоящему Home Assistant MCP по HTTPS с защищённым хранением токена, а с версии 0.7.0 — менеджер моделей, диагностика, журнал команд, режимы ответа, чувствительность Wake Word, продолжение диалога, выбор комнаты и шумоподавление GigaEdge Enhance. Готовый APK для установки без сборки — в `..\dist\GigaEdgeAndroid-0.7.0.apk` (инструкция — в корневом [README.md](../README.md#установка-готового-apk)).
 
 > Приложение использует исходный **[Giga Edge SDK](https://github.com/salute-developers/giga-edge-sdk)** (© Giga, MIT) и модели [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) / [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM). Исходники SDK, runtime и модели в этот репозиторий не входят и собираются/скачиваются отдельно. Краткое описание проекта — в корневом [README.md](../README.md).
 
@@ -10,6 +10,130 @@ Android-приложение (arm64-v8a, Android 13+; тестировалось
 
 - **Test MCP (этап 9, необязательный)** — подключение по Streamable HTTP к тестовому серверу `virtual_house` (Python на ноутбуке в той же Wi‑Fi сети, без токена): чтение датчика и управление виртуальными лампами;
 - **Home Assistant (этап 10)** — подключение к настоящему Home Assistant MCP Server (`https://<host>/api/mcp/assist`, в примерах — placeholder `https://ha.example.com/api/mcp/assist`) с Long-Lived Access Token; отдельный экран настроек с Connect/Disconnect, состояние подключения, списки tools и сущностей. Токен хранится зашифрованным ключом Android Keystore (AES-256-GCM), не пишется в логи и передаётся только в заголовке `Authorization: Bearer`; права в HA приложение не расширяет.
+
+## Версия 0.7.0 — архитектура и новые функции
+
+### Настройки и миграции (`settings/`)
+
+- `AssistantSettings` — единая модель настроек: `replyOutputMode` (`VOICE`), `roomId/roomName` (`null`), `wakeSensitivity` (`NORMAL`),
+  `wakeThresholdOverride`, `conversationContinuationEnabled` (`false`), `conversationWindowSeconds` (`10`), `replyStyle` (`NORMAL`),
+  `commandHistoryEnabled` (`false`), `commandHistoryRetentionDays` (`7`), `noiseSuppressionEnabled` (`false`),
+  `volumeNormalizationEnabled` (`false`).
+- `SettingsMigration` — схема `settings_schema_version=1` в `assistant_prefs`; строковые значения, безопасный fallback для
+  неизвестных/битых значений с логированием только имени ключа; `AssistantSettingsRepository` читает/пишет только allowlist ключей
+  и не затрагивает `ha_prefs`, `test_mcp_prefs` и Keystore. Отсутствующий ключ `volume_normalization_enabled` в старых prefs даёт `false`.
+- `SettingsActivity` — прокручиваемый экран с карточками: комната, режим ответа, стиль ответов, продолжение диалога, чувствительность
+  Wake Word и диагностика score, аудио/Enhance, журнал команд; внизу кнопка **«Сбросить настройки ассистента»** (подтверждение,
+  `AssistantSettingsRepository.reset`, возврат дефолтов; токены/MCP/модели/журнал не удаляются).
+
+### Режимы ответа (`audio/`, `dialogue/`)
+
+- `ReplyOutputMode` (`VOICE`/`BEEP`/`SILENT`), `ReplyOutcome` (`SUCCESS`/`ERROR`/`CLARIFICATION`/`UNKNOWN`) из события `outcome` native runtime.
+- `ReplyOutputController` + `BeepPlayer` + `BeepPatterns`: VOICE — штатный TTS; BEEP — TTS часть/фича не загружается
+  (`part tts skipped`), сигналы ≤200 мс (успех 880 Гц/100 мс; ошибка 440→330 Гц; уточнение 660→880 Гц) и заглушение микрофона на
+  время сигнала; SILENT — без звука. `NativeRuntimeController` запускает TTS-поток только в VOICE.
+
+### Продолжение диалога и стиль (`dialogue/`, `homeassistant/RuntimeConfigOverrides.kt`)
+
+- `ConversationWindowController` — монотонный deadline окна (5/10/20 с); после `ReplyOutcome.SUCCESS` и завершения вывода
+  открывается окно: `manual_activation` на следующем тике, затем по истечении — `cancel_session`. Clarification (`listen_again`)
+  обрабатывается штатным follow-up графа и не конфликтует с окном.
+- `ReplyStylePrompts` (`SHORT`/`NORMAL`/`DETAILED`) подставляется в `config.gigaedge.local.yaml` (`system_prompt`) и
+  `config.gigaedge.mcp.yaml` (`persona_system_prompt.default` и `prompts`), не меняя tool calls и аргументы.
+- `RuntimeConfigOverrides` атомарно пишет app-managed `config.gigaedge.*.yaml` (исходные файлы не изменяются):
+  `config.gigaedge.local.yaml`, `config.gigaedge.mcp.yaml` (`current_room` и стиль), `config.gigaedge.continuation.yaml`
+  (`session_timer` = `max(140, windowSeconds*20+140)` тиков), `config.gigaedge.spotter.yaml` (`threshold`/`sub_threshold`).
+
+### Комната и Wake Word
+
+- `RoomCatalog` разбирает `areas` из `nativeIntegrationInfo` (context-snapshot); при отсутствии `area_id` используется
+  нормализованный id (`stable_id=false`). Выбранная комната сохраняется в `assistant_prefs` и применяется как `current_room`
+  в `ha_catalog`; явно названная в фразе комната приоритетна. Без MCP показывается последняя сохранённая комната.
+- `WakeSensitivityThresholds`: `LOW=0.60`, `NORMAL=0.518` (поведение 0.6.1), `HIGH=0.48`; меняются только `threshold`/`sub_threshold`
+  класса `wake` в `event_generator` spotter. Применяется после перезапуска ассистента. `WakeDiagnostics` + JNI
+  `nativeGetWakeDiagnostics` (`events_spotter`) отдают `{available, has_value, score, event, age_ms}` без записи аудио;
+  экран настроек опрашивает score 2 раза/с только при включённом чекбоксе.
+
+### Модели (`models/`)
+
+- Pinned-каталог `app/src/main/assets/model-catalog.json` (schema 1, SDK 1.35): 7 частей (`core`, `spotter`, `offline_assistant`,
+  `asr`, `eou`, `tts`, `function_calling`), все `required: true`, 77 файлов, 632 334 018 байт; `ModelCatalog`/`ModelCatalogParser`
+  проверяют схему, pinned revisions, SHA-256 (включая LFS SHA-256 GGUF) и совместимость `lib_version`.
+- `ModelDownloadService` (foreground `dataSync`) + `ModelRepositoryClient`: HTTPS-only, redirect chain, Range/resume (206),
+  отказ от Range (200 → restart), retry 429/5xx, cancel с сохранением `.part`.
+- `ModelInstaller` + `ModelStorage` + `ModelIntegrityChecker` + `ModelInstallManifest`: staging, проверка размера/SHA-256/структуры,
+  атомарная установка, `meta.json`, backup/rollback, сохранение локальных overrides (`core/config.stage6.yaml`,
+  `function_calling/model/config.local_dialogue.yaml`) и настроек; preflight в `AssistantService` не даёт запустить Runtime на
+  неполном/повреждённом/несовместимом комплекте; `ModelsActivity` показывает статус, версии, файлы, размер, свободное место,
+  компоненты, ошибки, кнопки проверки/загрузки/отмены/отката/удаления и строку о встроенной модели Enhance.
+- Приложение само генерирует `meta.json` и `config.gigaedge.*.yaml`; `ModelStorage.recoverIfNeeded()` восстанавливает backup
+  при прерванном переключении каталогов.
+
+### Диагностика и журнал (`diagnostics/`, `history/`)
+
+- `DiagnosticsRecorder` — потокобезопасные typed события (latency/error) за 15 минут (до 2000), rolling p50/p95/mean/min/max/count,
+  минутные агрегаты до 720 минут, очистка; `NativeDiagnosticParser` разбирает JSON из native event queue (`kind=diag`).
+- `SystemMetricsCollector` + `SystemMetrics`: PSS (`Debug.MemoryInfo`), Java heap, native heap, CPU процесса с нормировкой на ядра
+  (`100 * ΔCPU_ms / Δwall_ms / cores`), thermal status только как severity-текст, заряд/ток/дельта батареи (недоступные датчики — N/A).
+- `DiagnosticsActivity`: sampling 2,5 с только при открытом экране, live-график CPU/PSS, latency-таблица (включая реальные
+  `noise_processing_ms` от Enhance; `llm_first_token_ms` — N/A), последние события/ошибки, очистка, JSON-экспорт через
+  `DiagnosticsExportProvider`/Sharesheet. `DiagnosticsExporter` формирует allowlist JSON schema 1 (без токенов, URL, аудио,
+  transcript/ответов, MCP args/results); для `noise_processing_ms` пишутся события `source=enhance` с meta `model/noise/normalization`,
+  добавлен `volume_normalization_enabled`.
+- `CommandHistoryDatabase` (SQLiteOpenHelper) + `CommandHistoryRepository` (фоновый executor) + `CommandHistoryActivity`:
+  opt-in `command_history_enabled` (default false) с отдельным подтверждением, retention 1/7/30 дней, лимит 5000 записей,
+  индексы по timestamp/result_type, фильтры, детали, удаление/очистка, экспорт JSON/CSV через провайдер. Сохраняются только
+  разрешённые поля; аудио/токены/URL/raw MCP payload/имена сущностей не пишутся; ошибки DB не ломают голосовой pipeline.
+
+### GigaEdge Enhance (`enhance/`)
+
+- **Зависимость/revision:** официальный `salute-developers/giga-edge-enhance` release `v1.0.0`
+  (commit `d55d693be6c73df4804f296687e4e4bbb5783938`, release zip SHA-256
+  `4a47d62193731b300549772b701145abe1978cc73a5d0ae6a3138b73fe7ecf35`). В `app/libs/` закреплены
+  `gigaedge-enhance-sdk-1.0.0-release.aar` (SHA-256 `4a16b94e…`) и `gigaedge-enhance-model-quality48-1.0.0-release.aar`
+  (SHA-256 `33819819…`; asset `enhance/models/quality48.enhance` 9 161 208 байт, SHA-256 `59369cd2…`, совпадает с LFS v1.0.1).
+  `v1.0.1` не имеет опубликованных Android-бинарников, а сборка исходников на Windows упала на CPM-клоне TFLite
+  (`Filename too long`). Лицензия MIT и third-party notices — `licenses/giga-edge-enhance/`.
+- **Сборка:** `compileSdk 35`, `buildToolsVersion "36.0.0"` (установлены platform 35/build-tools 36.0.0), `targetSdk 34`,
+  `minSdk 31`; AAR не требует AndroidX в рантайме (только compile-time `@Keep`). В APK упаковывается только `arm64-v8a`
+  (`packaging.jniLibs.excludes`), библиотеки `libgigaedge-enhance-sdk.so` и `libtensorflow-lite.so`; модель Enhance встроена
+  отдельным model AAR (официальный SDK v1.0.0 читает модели только из assets).
+- **API:** `EnhanceProcessor.kt` — тонкий адаптер к `com.gigaedge.enhance.Processor`/`Features`/`Telemetry`/`LowPerformanceEvent`;
+  `AudioPreprocessor.kt` — `PCM16 → FloatArray` (`/32768f`) → `Processor.process()` → `FloatArray → PCM16`
+  (`*32767f`, `roundToInt`, clamp), 800 сэмплов/50 мс, учёт warm-up (2 чанка при `minLatency=64 мс`), строгий 1:1 порядок.
+- `NoiseSuppressionController.kt` — один `Processor` на audio session, ленивое создание, reuse при toggle, `close()` при
+  Stop/ошибке/перегрузке; off → byte-for-byte raw PCM; `normalization` — отдельная опция; `onLowPerformance`/ошибки
+  `create`/`setFeatures`/`process`/`telemetry`/отсутствие модели → bypass текущего и последующих чанков + `EnhanceState`
+  (`fallbackReason`: `model_missing`/`init_error`/`process_error`/`low_performance`), счётчик и latency; телеметрия — дельта
+  гистограмм раз в 1 с. `NativeRuntimeController.micLoop` остаётся единственным владельцем `AudioRecord`; при TTS mute в
+  процессор подаётся silence, чтобы не было устаревшего аудио после unmute.
+- UI: карточка «Аудио» (тумблеры шумоподавления и нормализации, статус модели 8,7 МиБ, средняя обработка, low-performance,
+  предупреждение bypass), компактный индикатор на главном экране; живое применение при активном движке.
+- Ограничения: 2 warm-up чанка (~100 мс) после включения/смены features; при перегрузке — bypass без автоповтора до изменения
+  настроек/перезапуска; акустические тесты 20 фраз/сценарий и 30–60-минутный soak не завершены.
+
+### AndroidManifest и permissions
+
+Добавлены только необходимые компоненты: `ModelsActivity` (exported=false), `ModelDownloadService`
+(`exported=false`, `foregroundServiceType="dataSync"`), `DiagnosticsActivity`/`DiagnosticsExportProvider`,
+`CommandHistoryActivity`/`CommandHistoryExportProvider`, `SettingsActivity` (все exported=false). Permissions:
+`RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_DATA_SYNC`,
+`POST_NOTIFICATIONS`, `WAKE_LOCK`, `INTERNET`, `ACCESS_NETWORK_STATE`; `usesCleartextTraffic="true"` только для
+локального Test MCP/`http` HA. AAR Enhance не добавляет новых permissions/компонентов.
+
+### Ручная проверка 0.7.0 на POCO (сводка; подробно — в `../PROGRESS.md`)
+
+- Обновление с тем же ключом подписи поверх локальной 0.6.1-сборки сохранило `assistant_prefs` (BEEP, SHORT, continuation 20 с,
+  wake HIGH, noise on), `test_mcp_prefs` (SHA-256 не изменился), модель (82 файла, 618 383 КБ, MD5 overrides `a6e73c0c…`,
+  `bfe5e6c1…`, `cb404a…`) и разрешения; отсутствующий `volume_normalization_enabled` прочитан как `false`.
+- Чистая установка 0.7.0: первый запуск без модели — preflight-ошибка «Модели не готовы к запуску…»; после восстановления
+  модели из backup (82 файла, 604 МиБ) движок стартует в локальном режиме; `BEEP + Enhance` — 3 цикла Start/Stop без
+  `FATAL`, каждый Stop закрывает Processor и освобождает AudioRecord; кнопка сброса настроек возвращает дефолты.
+- Статические проверки: `aapt2 dump badging/permissions`, `llvm-readelf` (5 `.so` — ELF64 AArch64), только `arm64-v8a`,
+  APK 71 812 970 байт, SHA-256 `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`.
+- **Не завершено:** 60-минутный фоновый тест (20 VOICE + 20 BEEP + 20 BEEP+Enhance), 30-минутный soak Enhance, акустические
+  20 фраз/сценарий on/off, калибровка Wake Word 30 попыток/пресет, голосовые циклы VOICE/BEEP/SILENT.
+- Публичный APK 0.6.1 подписан другим debug-ключом, чем 0.7.0; обновление поверх него требует удаления и переустановки.
 
 ## Что уже есть
 
@@ -94,11 +218,11 @@ giga_edge runtime: spotter → offline_assistant (eou + asr) → function_callin
 | Язык | Kotlin 2.0.21 |
 | Android Gradle Plugin | 8.7.3 |
 | Gradle wrapper | 8.10.2 |
-| compileSdk / targetSdk | 34 |
+| compileSdk / targetSdk | 35 / 34 (0.7.0; Enhance AAR требует API 35) |
 | minSdk | 31 |
 | ABI | только `arm64-v8a` |
 | JDK | 17 (Temurin 17.0.21.1+2) |
-| Android SDK | platform `android-34`, build-tools `34.0.0`, platform-tools |
+| Android SDK | platform `android-35`, build-tools `36.0.0`, platform-tools |
 | NDK | 29.0.14206865 (r29) |
 | CMake | 3.22.1 (Android SDK) |
 | STL | `c++_shared` |

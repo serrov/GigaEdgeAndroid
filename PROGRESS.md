@@ -1107,3 +1107,52 @@
 ### Следующий шаг
 
 - Этап 9: регрессия и релиз — поднять `versionCode` до 8 / `versionName` 0.7.0, проверить полный набор функций/сборку APK/`aapt`/permissions/SHA-256, обновить release notes/README; по возможности выполнить оставшиеся ручные POCO-проверки (акустика 20 фраз на сценарий on/off и 30-минутный soak) до релиза.
+
+## Этап 9 (0.7.0) — Регрессия, документация, релиз
+
+- **Дата:** 2026-12-30
+- **Ветка:** `feature/0.7.0-models-monitoring-personalization`
+- **База:** `35b53a6` (этап 8)
+- **Статус:** релизный кандидат 0.7.0 собран, документация/dist обновлены, статические проверки и основные POCO-сценарии (обновление, чистая установка, сброс настроек, 3 цикла Start/Stop с BEEP+Enhance) выполнены. **Не выполнены** длительный 60-минутный тест, 30-минутный soak Enhance и ручные акустические/голосовые сценарии — см. «Не проверено». Поэтому пункт 14 Definition of Done остаётся открытым до ручного прогона.
+
+### Изменения
+
+- `app/build.gradle.kts`: `versionCode = 8`, `versionName = "0.7.0"` (compileSdk 35 / buildTools 36.0.0 / targetSdk 34 / minSdk 31 сохранены).
+- `settings/SettingsActivity.kt`, `res/layout/activity_settings.xml`, `res/values/strings.xml`: добавлена кнопка **«Сбросить настройки ассистента»** с подтверждением (нефункциональное требование ТЗ 17): `AssistantSettingsRepository.reset`, возврат всех разделов к дефолтам, живое применение audio/Enhance off при активном движке; токены/MCP/модели/журнал не затрагиваются.
+- `dist/GigaEdgeAndroid-0.7.0.apk` (71 812 970 байт, SHA-256 `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`), обновлён `dist/SHA256SUMS.txt` (0.7.0 + 0.6.1).
+- `README.md` (корневой) переписан под 0.7.0: APK/SHA-256, новые возможности, установка моделей через Model Manager, описание экранов/настроек/приватности журнала/Enhance, совместимость, POCO-проверки, ограничения.
+- `GigaEdgeAndroid/README.md`: добавлен раздел «Версия 0.7.0 — архитектура и новые функции» (настройки/миграции, режимы ответа, continuation/style, room override, wake sensitivity, Model Manager, диагностика, журнал, Enhance dependency/API/лицензия, manifest, POCO-проверки, ограничения); обновлены версии SDK/compileSdk и ссылка на APK 0.7.0.
+- `RELEASE_NOTES.md`: release notes v0.7.0.
+
+### Сборка и статические проверки
+
+- Команда: `.\gradlew.bat testDebugUnitTest --rerun-tasks assembleDebug --console=plain` → **BUILD SUCCESSFUL**, `exit=0`, 44 задачи.
+- Unit-тесты: **124**, failures 0, errors 0, skipped 0 (лог `logs/stage-09/gradle-test-build-rerun.log`).
+- APK: `app/build/outputs/apk/debug/app-debug.apk` / `dist/GigaEdgeAndroid-0.7.0.apk`, **71 812 970 байт**, SHA-256 `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`.
+- `aapt2 dump badging` (`logs/stage-09/aapt-badging.txt`): `package com.gigaedge.android`, `versionCode=8`, `versionName=0.7.0`, `minSdk=31`, `targetSdk=34`, `compileSdk=35`, `application-debuggable`, launchable `MainActivity`, label `Giga Edge`.
+- `aapt2 dump permissions` (`logs/stage-09/aapt-permissions.txt`): ровно 8 permissions — `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, `WAKE_LOCK`, `INTERNET`, `ACCESS_NETWORK_STATE`; новых разрешений Enhance AAR не добавил.
+- APK содержимое (`logs/stage-09/apk-contents.txt`): только `lib/arm64-v8a` — `libc++_shared.so` (1 374 336), `libgiga_edge_runtime.so` (46 500 432), `libgigaedge-enhance-sdk.so` (5 562 456), `libgigaedge_jni.so` (808 240), `libtensorflow-lite.so` (6 061 240); `assets/enhance/models/quality48.enhance` присутствует; других ABI нет.
+- `llvm-readelf -h` (`logs/stage-09/readelf-libs.txt`): все 5 `.so` — `ELF64`, `AArch64`.
+- Подпись (`apksigner verify --print-certs`): APK Signature Scheme v2, `CN=Android Debug`, SHA-256 сертификата `090a875dab6fd09598f98f1ed34daa42bee1a54840b8092c7b6d8a3006c6df6f`; у публичного `dist/GigaEdgeAndroid-0.6.1.apk` другой debug-сертификат (`278a58e6…`).
+
+### POCO — результаты проверки Этапа 9
+
+- **Обновление поверх локальной 0.6.1-сборки (versionCode 7, тот же debug-ключ):** перед установкой в `assistant_prefs` заданы старые настройки без нового ключа `volume_normalization_enabled` (`BEEP`, `SHORT`, continuation=20 с, wake `HIGH`, noise=true); `adb install -r` 0.7.0 → `Success`, `versionCode=8/0.7.0`. После обновления: `assistant_prefs` сохранил все ключи, `volume_normalization_enabled` отсутствует и прочитан как `false` (UI: нормализация выкл.); `test_mcp_prefs` SHA-256 до/после совпал (`2589F2D6…`); модель — 82 файла, 618 383 КБ, MD5 overrides `a6e73c0c…`/`bfe5e6c1…`/`cb404a…` совпали; `RECORD_AUDIO` и `POST_NOTIFICATIONS` остались granted; главный экран показал «Ответ: Сигналы · Комната: не задана · Шумоподавление: вкл» (`screen`/лог `logs/stage-09/main-after-update.png`).
+- **Обновление поверх публичного `dist/GigaEdgeAndroid-0.6.1.apk`:** `INSTALL_FAILED_UPDATE_INCOMPATIBLE` — публичный APK подписан другим debug-ключом. Это известное ограничение debug-подписи (см. README); для такого перехода нужен `adb uninstall` с потерей данных/моделей и повторной установкой.
+- **Сброс настроек:** в настройках 0.7.0 нажата кнопка «Сбросить настройки ассистента» → диалог подтверждения → «Сбросить»: `assistant_prefs.xml` стал `<map />` (дефолты), переключатели шумоподавления/нормализации выключены, статус «Настройки сброшены…», `test_mcp_prefs` SHA-256 не изменился; главный экран вернулся к «Ответ: Голос · Шумоподавление: выкл».
+- **Stop/Start cycles (3 цикла, BEEP + Enhance active):** каждый цикл — `engine start: ... reply_mode=BEEP, noise_suppression=true`, `part tts skipped (reply output mode BEEP)`, `Enhance controller ready: noise=true ... model_status=INSTALLED`, `Enhance state: active=true ...`; Stop → `Enhance processor closed: status=INSTALLED, fallback=none`, `AudioRecord released`, `service stopped`. Итого: 3 старта, 3 `engine ready`, 3 закрытия Processor, 3 `service stopped`, `FATAL`/`AndroidRuntime` — 0 (`logs/stage-09/logcat-cycles-beep-noise.txt`).
+- **Чистая установка:** модель предварительно сохранена на ПК (`adb pull`, 82 файла, 632 357 712 байт, 21 с); `adb uninstall` удалил пакет и `/sdcard/Android/data/com.gigaedge.android`; установка 0.7.0 (из-за MIUI «Установка через USB» потребовалось подтвердить диалог на телефоне) → `Success`, versionCode 8/0.7.0, prefs пусты, permissions не выданы; приложение запускается без крашей. После `pm grant RECORD_AUDIO/POST_NOTIFICATIONS` и нажатия Start без модели — понятная preflight-ошибка «Модели не готовы к запуску: Модели не установлены. Откройте «Модели…» и проверьте или скачайте комплект.» (`logs/stage-09/logcat-clean-install-no-model.txt`). Модель восстановлена из backup (`adb push`, 17 с): 82 файла, 618 383 КБ, MD5 overrides совпали; после запуска Start — `Enhance controller ready: noise=false, normalization=false, model_status=INSTALLED`, движок `model is ready: tts=1...`, Stop чистый (`logs/stage-09/logcat-clean-install-restored-model.txt`). Приложение оставлено остановленным, модель на месте, `assistant_prefs` отсутствует (дефолты).
+- **Финальное состояние устройства:** установлен финальный APK 0.7.0 (versionCode 8), модель 82 файла/604 МиБ, `test_mcp_prefs` сохранён, `assistant_prefs` отсутствует; сервис остановлен.
+- Артефакты: `logs/stage-09/` (`aapt-badging.txt`, `aapt-permissions.txt`, `manifest-xmltree.txt`, `apk-contents.txt`, `readelf-libs.txt`, `gradle-test-build-rerun.log`, `install-*.log`, `model-backup/`, `model-pull.log`, `test_mcp_prefs_*.xml`, `assistant_prefs_*.xml`, `main-ui-*.xml`, `settings-*.xml`, `diagnostics-ui-*.xml`, `logcat-*.txt`, скриншоты).
+
+### Не проверено / ограничения
+
+- **Не выполнен 60-минутный тест ТЗ 16.10** (20 мин VOICE + 20 мин BEEP + 20 мин BEEP+Enhance при погашенном экране) и **30-минутный soak Enhance** с фиксацией CPU/thermal/memory/battery — в этой сессии не проводились; в `PROGRESS.md` нет выдуманных результатов.
+- **Не выполнены ручные акустические тесты ТЗ 13.5/16.9/16.2/16.3/16.5/16.6:** 20 фраз на сценарий on/off в 5 условиях, 10 циклов на каждый режим VOICE/BEEP/SILENT, 30 позитивных/негативных попыток Wake Word на пресет, голосовое продолжение диалога и clarification follow-up, реальный low-performance/fallback Enhance на устройстве (покрыт unit-тестами).
+- **Clean install проверен с восстановлением модели из локального backup**; полная повторная загрузка 603 МБ с Hugging Face в рамках этапа 9 не повторялась (реальная загрузка/обновление/откат/Cancel/Resume проверены на этапе 7).
+- **Обновление поверх публичного APK 0.6.1 невозможно без удаления** из-за разных debug-ключей подписи; проверено обновление поверх локальной 0.6.1-сборки с тем же ключом.
+- Релизный APK 0.7.0 остаётся debug-подписанным; для Google Play нужна отдельная release-подпись.
+
+### Следующий шаг
+
+- Выполнить на POCO оставшиеся ручные проверки (60-минутный тест по 20 мин VOICE/BEEP/BEEP+Enhance, акустические сценарии Enhance on/off, калибровка Wake Word, голосовые циклы режимов ответа/продолжения), зафиксировать результаты в `PROGRESS.md` и только после этого закрыть Definition of Done релиза 0.7.0 (при необходимости обновить release notes/APK, если будут найдены дефекты).

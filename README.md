@@ -1,271 +1,277 @@
-# Giga Edge для Android — локальный голосовой ассистент с MCP
+# Giga Edge для Android 0.7.0 — локальный голосовой ассистент с MCP
 
 Кастомное Android-приложение (Kotlin, только Android framework, без AndroidX/Compose) — локальный голосовой
-ассистент с wake word **«Гига Ёж»**, распознаванием речи, локальной LLM, синтезом речи и управлением умным домом
-через MCP: тестовый виртуальный дом по LAN и настоящий Home Assistant по HTTPS. Подходит для любого устройства на
-Android 13+ с 64-битным ARM-процессором (`arm64-v8a`).
+ассистент с wake word **«Гига Ёж»**, распознаванием речи GigaAM v4, локальной LLM `GigaEdge-LLM`, синтезом речи
+VITS и управлением умным домом через MCP: тестовый виртуальный дом по LAN и настоящий Home Assistant по HTTPS.
+Подходит для устройств на Android 13+ (API 31+) с 64-битным ARM-процессором (`arm64-v8a`).
 
 > ## Исходный Giga Edge
 >
 > Приложение построено на **[Giga Edge SDK](https://github.com/salute-developers/giga-edge-sdk)** (© Giga,
 > лицензия MIT) — C++17-фреймворке для локальных голосовых ассистентов (hotword, ASR, LLM с tool calls по MCP,
-> TTS; бэкенды llama.cpp, ONNX Runtime, TensorFlow Lite).
+> TTS; бэкенды llama.cpp, ONNX Runtime, TensorFlow Lite) и **GigaEdge Enhance** Android SDK v1.0.0
+> (© Giga, MIT) для шумоподавления.
 >
-> - Исходный репозиторий: **<https://github.com/salute-developers/giga-edge-sdk>**
+> - Исходный репозиторий SDK: **<https://github.com/salute-developers/giga-edge-sdk>**
 > - Пример голосового ассистента для Home Assistant:
 >   <https://github.com/salute-developers/giga-edge-sdk/tree/main/example/offline_assistant>
 > - Модели (MIT): [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) (wake word, GigaAM v4,
 >   EOU, TTS) и [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM) (LLM для function calling)
+> - GigaEdge Enhance: <https://github.com/salute-developers/giga-edge-enhance> (в APK встроены официальные AAR
+>   v1.0.0: SDK и модель `quality48`; лицензии — в `GigaEdgeAndroid/licenses/giga-edge-enhance/`)
 >
-> **В этот репозиторий входит только Android-клиент и документация.** Исходники SDK, его runtime-библиотека и
-> модели здесь не лежат: SDK собирается отдельно из upstream-репозитория (см. «Сборка runtime SDK»). Все права на
-> Giga Edge SDK и модели принадлежат их авторам; SDK и модели распространяются под лицензией MIT.
+> **В этот репозиторий входит Android-клиент, документация и встроенные AAR Enhance.** Исходники Giga Edge SDK,
+> его runtime-библиотека и основные модели здесь не лежат: SDK собирается отдельно из upstream-репозитория
+> (см. «Сборка runtime SDK»), модели скачиваются в приложении.
 
-## Готовая сборка (APK)
+## Готовая сборка 0.7.0 (APK)
 
-Для тех, кто не хочет собирать приложение сам, готовый APK прикреплён к релизу
-**[v0.6.1](https://github.com/serrov/GigaEdgeAndroid/releases/tag/v0.6.1)** и лежит в репозитории:
+Готовый APK прикреплён к релизу
+**[v0.7.0](https://github.com/serrov/GigaEdgeAndroid/releases/tag/v0.7.0)** и лежит в репозитории:
 
-- **Скачать:** [GigaEdgeAndroid-0.6.1.apk (GitHub Releases)](https://github.com/serrov/GigaEdgeAndroid/releases/download/v0.6.1/GigaEdgeAndroid-0.6.1.apk)
-  (зеркало: [dist/GigaEdgeAndroid-0.6.1.apk](dist/GigaEdgeAndroid-0.6.1.apk)) — 51 187 504 байта (~48,8 МиБ)
-- SHA-256: `640e9994d8566df81fdf35483b2a278433481f03bcd901866ef69f9cfc4b3f70` (также в
-  [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt) и в ассетах релиза)
-- versionCode 7 / versionName 0.6.1, `arm64-v8a`, Android 13+ (API 31+), targetSdk 34
-- подписан стандартным debug-ключом (`CN=Android Debug`) — обычная debug-сборка, достаточная для установки
-  вручную; для публикации в Google Play понадобится отдельная release-подпись
-- **модели в APK не входят** (~604 МиБ, скачиваются отдельно с Hugging Face), персональных адресов и токенов в
-  APK нет: адреса по умолчанию — placeholder-примеры `https://ha.example.com/api/mcp/assist` и
-  `http://192.168.1.50:8124/api/mcp/assist`
+- **Скачать:** [GigaEdgeAndroid-0.7.0.apk (GitHub Releases)](https://github.com/serrov/GigaEdgeAndroid/releases/download/v0.7.0/GigaEdgeAndroid-0.7.0.apk)
+  (зеркало: [dist/GigaEdgeAndroid-0.7.0.apk](dist/GigaEdgeAndroid-0.7.0.apk)) — **71 812 970 байт** (~68,5 МиБ)
+- **SHA-256:** `01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c`
+  (также в [`dist/SHA256SUMS.txt`](dist/SHA256SUMS.txt))
+- `versionCode 8` / `versionName 0.7.0`, `arm64-v8a`, Android 13+ (API 31+), `targetSdk 34`, `compileSdk 35`
+- подписан стандартным debug-ключом (`CN=Android Debug`) — достаточно для ручной установки; для Google Play
+  понадобится отдельная release-подпись
+- **основные модели в APK не входят** (~604 МиБ, скачиваются в приложении из Hugging Face по HTTPS); в APK
+  встроена только модель шумоподавления GigaEdge Enhance `quality48` (8,7 МиБ) как отдельный model AAR
+- персональных адресов и токенов в APK нет: адреса по умолчанию — placeholder-примеры
+  `https://ha.example.com/api/mcp/assist` и `http://192.168.1.50:8124/api/mcp/assist`
+- изменения релиза: [RELEASE_NOTES.md](RELEASE_NOTES.md)
 
-## Установка готового APK (без сборки)
+## Что нового в 0.7.0
 
-Тестировалось на POCO M4 Pro 4G (Android 13 / HyperOS), но приложение не привязано к этой модели: подойдёт любой
-телефон или планшет с Android 13+ и 64-битным ARM (`arm64-v8a`).
+| Этап | Возможность |
+|---|---|
+| 1 | Единые настройки ассистента (`AssistantSettings`, `assistant_prefs`, схема 1) и ручной выбор комнаты телефона из каталога MCP; runtime override `current_room` |
+| 2 | Режимы ответа **VOICE / BEEP / SILENT**, `ReplyOutcome`; в BEEP/SILENT TTS не запускается, сигналы различают успех/ошибку/уточнение |
+| 3 | Стиль ответов **SHORT / NORMAL / DETAILED**; окно продолжения диалога **5/10/20 с** (по умолчанию выключено) |
+| 4 | Чувствительность Wake Word **LOW / NORMAL / HIGH** (порог spotter 0.600 / 0.518 / 0.480) и диагностика score |
+| 5 | Экран **Диагностика**: PSS, Java/native heap, CPU с нормировкой на ядра, thermal, батарея, latency p50/p95, очистка и безопасный JSON-экспорт |
+| 6 | Локальный opt-in **журнал команд** (SQLite): retention 1/7/30 дней, лимит 5000, фильтры, экспорт JSON/CSV, без секретов и raw MCP payload |
+| 7 | **Менеджер моделей**: pinned-каталог, загрузка с Hugging Face, Cancel/Resume, SHA-256, staging/atomic install, backup/rollback, preflight перед запуском |
+| 8 | **GigaEdge Enhance**: шумоподавление `quality48` (по умолчанию выключено) и отдельная нормализация громкости, live-toggle, статус модели, latency/low-performance, автоматический bypass при ошибке |
+| 9 | Сброс настроек ассистента к значениям по умолчанию, релиз 0.7.0 и документация |
 
-### 1. Проверьте устройство и освободите место
+## Установка готового APK
 
-- Android 13+ (API 31+), процессор `arm64-v8a` (APK не содержит библиотек для x86/x86_64 и 32-битного ARM).
-- Свободное место: ~50 МиБ под APK и ~700 МиБ под модели (итого на устройстве ~604 МиБ в `Android/data`).
+Тестировалось на POCO M4 Pro 4G (Android 13 / HyperOS), но приложение не привязано к модели: подойдёт любой
+телефон/планшет с Android 13+ и `arm64-v8a`.
+
+### 1. Требования и место на диске
+
+- Android 13+ (API 31+), `arm64-v8a`.
+- Свободное место: ~70 МиБ под APK и ~700 МиБ под модели (итого на устройстве ~604 МиБ в `Android/data`).
 
 ### 2. Скачайте APK и сверьте SHA-256
 
 ```powershell
-Get-FileHash .\GigaEdgeAndroid-0.6.1.apk -Algorithm SHA256
-# сверить с dist/SHA256SUMS.txt (хеш должен совпасть)
+Get-FileHash .\GigaEdgeAndroid-0.7.0.apk -Algorithm SHA256
+# Должно совпасть с 01393adc8514fcb62a8ead024b463394a4fc2735dcf925753b7f428da3b63e4c
+Get-Content .\dist\SHA256SUMS.txt
 ```
 
 На Linux/macOS: `sha256sum -c SHA256SUMS.txt`.
 
 ### 3. Установите APK
 
-**С компьютера (рекомендуется, этот же `adb` понадобится для моделей):**
-
-1. На телефоне: Настройки → О телефоне → 7 раз нажать «Номер сборки» → Параметры разработчика → включить
-   **Отладка по USB**.
-2. Подключить телефон кабелем, подтвердить отпечаток RSA на экране.
-3. Выполнить:
-
 ```powershell
-adb install -r GigaEdgeAndroid-0.6.1.apk
+adb install -r GigaEdgeAndroid-0.7.0.apk
 ```
 
-(`adb` входит в Android SDK platform-tools; можно установить отдельно или использовать полный путь к `adb.exe`.)
+Нюансы:
 
-**Без компьютера:** скопируйте APK на телефон, откройте файловым менеджером и разрешите установку неизвестных
-приложений для файлового менеджера/браузера; при предупреждении Play Protect выберите «Всё равно установить».
+- **Обновление поверх 0.6.1/предыдущих сборок:** настройки, токен HA и модели сохраняются только при установке
+  поверх APK с **тем же ключом подписи**. Публичный `dist/GigaEdgeAndroid-0.6.1.apk` подписан другим debug-ключом,
+  чем публикуемая сборка 0.7.0, поэтому при обновлении поверх именно этого файла Android вернёт
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE`. Удалите старую версию (`adb uninstall com.gigaedge.android`) и установите
+  0.7.0 заново; модели после переустановки нужно снова положить на телефон или скачать через «Модели…»
+  (настройки и токен HA при удалении также стираются).
+- **Только ARM64:** на x86/эмуляторе или 32-битном ARM будет `INSTALL_FAILED_NO_MATCHING_ABIS`.
+- На MIUI/HyperOS при установке через USB может появиться системный запрос «Установка через USB» — подтвердите
+  установку (удобно отметить «Запомнить выбор»).
 
-Нюансы установки:
+### 4. Установите модели прямо из приложения (рекомендуется)
 
-- **Подпись:** если ранее уже была установлена `com.gigaedge.android`, подписанная другим ключом (другой компьютер
-  или release-сборка), обновление поверх не встанет (`INSTALL_FAILED_UPDATE_INCOMPATIBLE` / «Приложение не
-  установлено»). Удалите старую версию (`adb uninstall com.gigaedge.android`) и установите заново — **вместе со
-  старым приложением удалятся настройки и зашифрованный токен HA**, их нужно будет ввести заново. Обновления,
-  подписанные тем же debug-ключом, ставятся поверх с сохранением данных.
-- **Только ARM64:** на x86-эмуляторе или 32-битном ARM установка завершится ошибкой
-  `INSTALL_FAILED_NO_MATCHING_ABIS`.
+1. Откройте **Giga Edge** → прокрутите вниз → **«Модели…»**.
+2. Нажмите **«Скачать модели»** (кнопка показывает размер, ~603 МБ). Приложение загружает pinned-комплект с
+   Hugging Face по HTTPS в foreground-сервисе `ModelDownloadService` с прогрессом, текущим файлом, скоростью и
+   кнопками **«Отменить загрузку» / «Возобновить»**.
+3. Дождитесь проверки SHA-256 и атомарной установки: 7 компонентов (`core`, `spotter`, `offline_assistant`, `asr`,
+   `eou`, `tts`, `function_calling`), 77 файлов + локальные overrides, ~603 МБ. При обновлении/переустановке
+   локальные overrides и настройки сохраняются, предыдущий комплект — для отката.
+4. Кнопки экрана: **«Проверить модели»** (полная проверка SHA-256), **«Обновить/Переустановить»**,
+   **«Откатиться на предыдущий комплект»**, **«Удалить модели»**.
 
-### 4. Положите модели на телефон
+Если модель отсутствует или повреждена, кнопка «Запустить» не стартует движок и показывает понятную ошибку
+preflight («Модели не готовы к запуску: … Откройте «Модели…» …»).
 
-**Модели не входят в APK.** Без них приложение открывается, но при нажатии «Запустить» появится ошибка загрузки
-модели. Нужны две модели с Hugging Face (лицензия MIT, ~604 МиБ):
-
-- [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models) — части `core`, `spotter`,
-  `offline_assistant`, `asr`, `eou`, `tts`;
-- [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM) — часть `function_calling`.
-
-Команды выполняются на компьютере из папки с репозиторием (нужны `git clone`/архив репозитория и Python 3.12+):
-
-```powershell
-# 1) скачать модели (~604 МиБ)
-py -m pip install -U huggingface_hub
-$m = "$PWD\model"
-hf download ai-sage/GigaEdge-Models --include "*/*" --local-dir $m
-hf download ai-sage/GigaEdge-LLM --include "*/*" --local-dir $m
-# если команда hf не найдена (Scripts Python не в PATH), замените две строки выше на:
-# py -c "from huggingface_hub import snapshot_download as d; d('ai-sage/GigaEdge-Models', local_dir='model'); d('ai-sage/GigaEdge-LLM', local_dir='model')"
-
-# 2) добавить override-конфиги из репозитория
-Copy-Item .\GigaEdgeAndroid\model-overrides\function_calling\model\config.local_dialogue.yaml .\model\function_calling\model\ -Force
-Copy-Item .\GigaEdgeAndroid\model-overrides\core\config.stage6.yaml .\model\core\ -Force
-
-# 3) загрузить модели в приложение (телефон подключён по USB, отладка включена)
-$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"   # или adb из PATH
-$dst = "/sdcard/Android/data/com.gigaedge.android/files/model"
-& $adb shell mkdir -p $dst
-foreach ($d in 'core','spotter','offline_assistant','asr','eou','tts','function_calling') {
-  & $adb push ".\model\$d" "$dst/"
-}
-```
-
-Нюансы работы с моделями:
-
-- **`adb push` — рекомендуемый способ:** на Android 13 папка `Android/data` недоступна обычным файловым менеджерам.
-  Можно использовать беспроводную отладку (Android 11+) или `adb` по USB.
-- Копирование ~604 МиБ (80 файлов) занимает несколько минут; папку `model\.cache` копировать не нужно.
-- Проверка на телефоне: `adb shell ls /sdcard/Android/data/com.gigaedge.android/files/model` — должны быть
-  каталоги `core`, `spotter`, `offline_assistant`, `asr`, `eou`, `tts`, `function_calling`.
-- Файл `function_calling/model/config.local_dialogue.yaml` обязателен для локального режима; `core/config.yaml` и
-  `function_calling/model/config.yaml` приходят с моделями и нужны для Test MCP / Home Assistant.
-- Переустановка APK с `adb install -r` (или обновление поверх с тем же ключом) модели и настройки сохраняет.
+> Для legacy-установки с компьютера (`adb push` в `Android/data/com.gigaedge.android/files/model`) используйте
+> полный комплект из 7 частей и overrides из `GigaEdgeAndroid/model-overrides/`; этот способ оставлен в
+> [`GigaEdgeAndroid/README.md`](GigaEdgeAndroid/README.md).
 
 ### 5. Первый запуск и разрешения
 
-1. Откройте **Giga Edge**.
-2. При первом нажатии **«Запустить»** разрешите **микрофон** (`RECORD_AUDIO`), а затем **уведомления**
-   (`POST_NOTIFICATIONS`): без постоянного уведомления foreground-сервис не запустится.
-3. На MIUI/HyperOS (как на тестовом POCO) дополнительно включите в настройках приложения **Автозапуск** и
-   **Экономия батареи → Без ограничений** — иначе система может останавливать фоновое прослушивание.
-4. Дождитесь статуса **«Слушает»** (~6–8 с загрузки модели), скажите **«Гига Ёж»** и фразу (например, «который
-   час?»). Для локального режима сеть не нужна — можно включить режим полёта. Кнопка **«Остановить»** в приложении
-   или в уведомлении освобождает микрофон, `WakeLock` и аудио-фокус.
+1. На первом **«Запустить»** разрешите микрофон (`RECORD_AUDIO`) и уведомления (`POST_NOTIFICATIONS`).
+2. На MIUI/HyperOS включите для Giga Edge **Автозапуск** и **Экономия батареи → Без ограничений**.
+3. Дождитесь статуса **«Слушает»** (~6–8 с загрузки модели), скажите «Гига Ёж» и команду. Кнопка **«Остановить»** в
+   приложении или уведомлении освобождает микрофон, `WakeLock` и аудио-фокус.
 
-### 6. Дополнительные режимы (по желанию)
+## Возможности и экраны
 
-- **Test MCP (виртуальный дом):** на компьютере запустите `python house.py --host 0.0.0.0 --port 8124` из
-  `example/offline_assistant/virtual_house` (Giga Edge SDK), откройте входящий TCP 8124 в брандмауэре, в приложении
-  в блоке «Test MCP (виртуальный дом)» замените placeholder `192.168.1.50` на LAN-IP компьютера (телефон и
-  компьютер в одной Wi‑Fi сети), включите CheckBox и нажмите «Запустить». Подробнее — в
-  [GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md#test-mcp-виртуальный-дом-на-windows-этап-9).
-- **Home Assistant:** в HA включите интеграцию Model Context Protocol Server, создайте отдельного пользователя и
-  Long-Lived Access Token, в приложении откройте «Настройки Home Assistant…», замените placeholder
-  `https://ha.example.com/api/mcp/assist` на адрес вашего HA, вставьте токен, включите **Connect to Home
-  Assistant** и нажмите «Сохранить», затем «Запустить». Экспозицию Assist держите минимальной (одна тестовая лампа
-  и один датчик температуры) — см. ограничение про контекст LLM ниже. Подробнее — в разделе
-  [Home Assistant MCP](GigaEdgeAndroid/README.md#home-assistant-mcp-этап-10).
+### Главный экран
 
-### 7. Частые проблемы
+Состояние сервиса, модель, Wake Word, уровень микрофона, распознанный текст, ответ, TTS, Test MCP и Home Assistant.
+Под статусом — компактный индикатор **«Ответ: Голос/Сигналы/Без звука · Комната: … · Шумоподавление: вкл/выкл»**;
+при fallback Enhance показывается предупреждение о переходе на bypass.
 
-| Симптом | Причина и решение |
-|---|---|
-| `INSTALL_FAILED_NO_MATCHING_ABIS`, «Приложение не установлено» | APK только для `arm64-v8a` и Android 13+; нужен 64-битный ARM-телефон |
-| `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | установлена сборка с другим ключом подписи: `adb uninstall com.gigaedge.android` (настройки и токен удалятся) и установить заново |
-| «Модель: ошибка загрузки», движок не стартует | модели не скачаны или лежат не там; проверьте `/sdcard/Android/data/com.gigaedge.android/files/model/{core,spotter,offline_assistant,asr,eou,tts,function_calling}` и наличие `function_calling/model/config.local_dialogue.yaml`, `core/config.stage6.yaml` |
-| Сервис останавливается в фоне / после блокировки экрана | разрешите автозапуск и «Без ограничений» для Giga Edge (MIUI/HyperOS), отключите оптимизацию батареи |
-| Home Assistant: ошибка подключения, 401 или таймаут | проверьте URL (`.../api/mcp/assist`), что токен не отозван, есть интернет и HA доступен с телефона |
-| Home Assistant отвечает заглушкой, в логе `LLM context overflow` | слишком много сущностей в Assist Expose — оставьте одну лампу и один датчик температуры |
-| Test MCP не подключается | телефон и компьютер в одной Wi‑Fi сети, в URL LAN-IP компьютера (не `127.0.0.1`), порт 8124 открыт в брандмауэре, `house.py` запущен с `--host 0.0.0.0` |
-| После переустановки пропали настройки и токен | `adb uninstall` или смена ключа подписи удаляют данные и ключ Android Keystore; введите URL и токен заново |
-| Нужны технические логи | `adb logcat -s GigaEdgeNative:I GigaEdgeRuntime:I GigaEdgeService:I GigaEdgeHA:I AndroidRuntime:E` |
+### Настройки ассистента
 
-## Что умеет приложение
+Единый экран с карточками и кнопкой **«Сбросить настройки ассистента»** (возвращает значения по умолчанию; токены,
+настройки MCP, модели и журнал команд не удаляет):
 
-- **Полностью локальный контур без сети (режим по умолчанию):** wake word «Гига Ёж», распознавание речи GigaAM v4,
-  локальная LLM `GigaEdge-LLM` (llama.cpp, GGUF) и озвучивание ответа (VITS, 24 кГц). Модель загружается из
-  app-private storage, аудио не сохраняется и никуда не отправляется.
-- **Фоновое прослушивание:** foreground-сервис `AssistantService` с типом `microphone`, постоянное уведомление с
-  кнопкой «Остановить», частичный `WakeLock` и аудио-фокус. Работает после сворачивания приложения и при
-  выключенном экране; во время озвучивания ответа микрофон глушится, чтобы ассистент не сработал на свой голос.
-- **Test MCP на виртуальном доме (этап 9, необязательно):** подключение по Streamable HTTP к
-  `virtual_house` из Giga Edge SDK (`python house.py --host 0.0.0.0 --port 8124`, endpoint
-  `http://<LAN-IP>:8124/api/mcp/assist`) без токена и без Home Assistant — чтение датчика и управление
-  виртуальными лампами по LAN. Включается только явно (CheckBox «Включить Test MCP (virtual_house)»).
-- **Настоящий Home Assistant MCP (этап 10):** подключение к HA MCP Server (`https://<host>/api/mcp/assist`) с
-  Long-Lived Access Token. Отдельный экран настроек: MCP URL, токен, переключатель **Connect to Home Assistant**,
-  кнопки **«Сохранить»** и **«Отключить и удалить токен»**, живое состояние подключения, списки доступных
-  **tools** и **сущностей** из `homeassistant://assist/context-snapshot`.
-- **Безопасность токена:** Long-Lived Access Token шифруется AES-256-GCM ключом, созданным в `AndroidKeyStore`
-  (alias `gigaedge_ha_token_key_v1`); в `SharedPreferences` хранятся только IV и шифртекст. Токен не пишется в
-  logcat, не показывается после сохранения, передаётся только в заголовке `Authorization: Bearer` к указанному
-  MCP URL. Экран настроек защищён `FLAG_SECURE` (скриншоты и превью в недавних приложениях заблокированы).
-- **HTTPS с проверкой сертификата:** в APK упакован Mozilla CA bundle (`assets/cacert.pem`), который передаётся
-  curl/OpenSSL как `CURLOPT_CAINFO`; проверка сертификата не отключается.
-- **Взаимоисключающие режимы:** Test MCP и Home Assistant нельзя включить одновременно (UI автоматически выключает
-  другой режим, сервис и native дополнительно проверяют это). Пока оба выключены — сеть не используется.
-- **Прозрачные логи:** в logcat пишутся только технические события: имена MCP-инструментов, сжатые аргументы
-  (≤200 символов), усечённые результаты (≤300 символов), размеры и коды ошибок; заголовки, токены, аудио и текст
-  ответов ассистента в логи не попадают.
+- **Комната телефона** — выбор из каталога подключённого Test MCP/HA. Сохраняется как `current_room`; фраза без
+  помещения использует выбранную комнату, явно названная в фразе комната имеет приоритет. Без MCP показывается
+  последняя сохранённая комната.
+- **Режим ответа**:
+  - `VOICE` — TTS, как в 0.6.1;
+  - `BEEP` — TTS не запускается; успех — один короткий тон 880 Гц, ошибка — два низких нисходящих тона,
+    уточнение — два восходящих тона;
+  - `SILENT` — без звука, только текст в интерфейсе.
+- **Стиль ответов** `SHORT` / `NORMAL` / `DETAILED` — системная инструкция для локальной LLM и MCP-графа; tool calls
+  и команды не меняются. Применяется после перезапуска ассистента.
+- **Продолжение диалога** — вкл/выкл (по умолчанию выкл.) и окно 5/10/20 с. После успешного ответа ассистент
+  принимает следующую команду без повторного Wake Word; clarification follow-up работает штатно; по истечении окна
+  отправляется `cancel_session`.
+- **Чувствительность Wake Word** — `LOW` 0.600 (меньше ложных), `NORMAL` 0.518 (как 0.6.1), `HIGH` 0.480
+  (чувствительнее к тихой речи); меняются реальные `threshold`/`sub_threshold` в `config.gigaedge.spotter.yaml`,
+  применяется после перезапуска. В карточке диагностики можно включить показ score spotter (опрос 2 раза/с).
+- **Аудио (GigaEdge Enhance)** — тумблер **«Шумоподавление (GigaEdge Enhance, quality48)»** (по умолчанию выкл.),
+  отдельный тумблер **«Нормализация громкости (Enhance)»**, статус модели (установлена/отсутствует/ошибка, 8,7 МиБ),
+  средняя задержка обработки, счётчик low-performance и предупреждение bypass. Переключатели применяются на лету
+  во время работы ассистента; при остановленном движке — при следующем запуске.
+- **Журнал команд** — opt-in (по умолчанию выкл.), срок хранения 1/7/30 дней, переход к журналу.
+
+### Модели (Model Manager)
+
+Экран показывает статус комплекта, установленную/доступную версию, совместимость SDK, число файлов, размер, свободное
+место, список 7 компонентов с версиями и ошибками, строку о встроенной модели Enhance `quality48`. Поддерживает
+загрузку/обновление/переустановку, отмену с сохранением частичных файлов для resume, полную SHA-256 проверку,
+откат на предыдущий комплект и удаление. Формат pinned-каталога и установки описан в
+[`GigaEdgeAndroid/README.md`](GigaEdgeAndroid/README.md).
+
+### Диагностика
+
+Экран (sampling каждые 2,5 с только при открытом экране): PSS процесса, Java heap, native heap, CPU процесса
+(нормировано на число ядер), thermal status, заряд/ток/изменение батареи, uptime, состояние Runtime/AudioRecord/
+AudioTrack, режим ответа, шумоподавление (активно/bypass/выключено), задержки этапов (p50/p95/mean/min/max/count),
+последние события и коды ошибок. `noise_processing_ms` заполняется реальными замерами Enhance; `llm_first_token_ms`
+честно показывается как N/A (SDK не отдаёт timestamp первого токена). Кнопки: «Обновить сейчас», «Очистить
+диагностику», «Экспорт JSON» через системное меню «Поделиться» после предпросмотра категорий данных.
+
+### Журнал команд и приватность
+
+Журнал **по умолчанию выключен**. После явного включения с подтверждением локально (SQLite
+`command_history.db`, только на устройстве) сохраняются: время, текст распознанной команды, краткий ответ, статус,
+режим (`Local` / `Test MCP` / `HA MCP`), комната, источник активации, задержки, имена инструментов и код ошибки.
+**Не сохраняются:** аудио/PCM, токены и заголовки, URL, аргументы и результаты MCP, названия устройств/сущностей.
+Retention 1/7/30 дней, лимит 5000 записей, фильтры, удаление одной записи/очистка, экспорт JSON/CSV по отдельному
+действию. При выключенном журнале новые записи не пишутся; ошибки БД не останавливают голосовой pipeline. Удаление
+приложения или очистка данных удаляет журнал.
+
+### GigaEdge Enhance (шумоподавление)
+
+- Официальный pinned Android SDK **v1.0.0** (`gigaedge-enhance-sdk-1.0.0-release.aar`) и отдельный model AAR
+  `quality48` (`gigaedge-enhance-model-quality48-1.0.0-release.aar`), SHA-256 зафиксированы в `PROGRESS.md`.
+- По умолчанию **выключено**: путь `AudioRecord PCM16 → nativePushAudio` без изменений (byte-for-byte bypass).
+- При включении: `AudioRecord PCM16 → FloatArray → Processor.process (quality48) → FloatArray → PCM16 →
+  nativePushAudio` в том же единственном mic-потоке; второй `AudioRecord` не открывается.
+- Один `Processor` на audio session; переиспользуется при переключении, закрывается при Stop/ошибке.
+- Ошибка модели/инициализации/обработки/телеметрии или low-performance event → автоматический bypass на исходный
+  PCM с предупреждением, без остановки Wake Word/ASR.
+- Ограничения: модель `quality48` встроена в APK (официальный SDK v1.0.0 читает модели только из assets), поэтому
+  APK вырос до ~68,5 МиБ; после включения/смены features SDK даёт ~100 мс прогрева (2 чанка 50 мс), затем поток
+  идёт 1:1; акустические тесты 20 фраз/сценарий и 30–60-минутный soak ещё не завершены (см. «Ограничения»).
 
 ## Тестирование на POCO M4 Pro 4G
 
-Приложение разрабатывалось как универсальное для Android 13+ / `arm64-v8a`; проверка выполнялась на POCO M4 Pro 4G
-(`2201117PG`, Android 13 / API 33, HyperOS `OS1.0.8.0.TKERUXM`):
+Разработка и проверки выполнялись на POCO M4 Pro 4G (`2201117PG`, Android 13 / API 33, HyperOS):
 
-- APK 0.6.1 (versionCode 7), 51 187 504 байта, SHA-256
-  `640E9994D8566DF81FDF35483B2A278433481F03BCD901866EF69F9CFC4B3F70`. Версия 0.6.1 отличается от 0.6.0 только
-  placeholder-адресами по умолчанию и подсказками (реальные адрес/сущности из публичной сборки и документации убраны);
-  функциональные проверки ниже выполнены на 0.6.0 (тот же код, кроме значений по умолчанию).
-- Локальный режим: wake word, ASR, локальная LLM (`source=ASSISTANT`), TTS; работа в фоне и при выключенном экране;
-  Stop освобождает микрофон, `WakeLock` и аудио-фокус.
-- Test MCP (`virtual_house`): подключение, `tools/list` (13 инструментов), чтение датчика (24.5 °C) и включение /
-  выключение виртуальной лампы через `intent__HassTurnOn` / `intent__HassTurnOff`, возврат состояния.
-- Home Assistant 2026.12.3 (HTTPS-endpoint пользователя; в примерах — placeholder
-  `https://ha.example.com/api/mcp/assist`): чтение реального датчика температуры (`homeassistant__GetLiveContext` →
-  значение от HA, в том числе после переименования сущности) и управление одной разрешённой лампой (в примерах —
-  `Тестовая лампа`, `light.test_lamp`): включение и выключение с `action_done`, подтверждено визуально. После
-  ограничения экспозиции Assist HA отдаёт 7 инструментов вместо 12.
-- Реальные имена сущностей и комнат, значения датчиков, адрес Home Assistant, LAN-IP и SSID в документации и коде
-  заменены на placeholder-примеры; токен в логах и репозитории отсутствует, в `ha_prefs.xml` — только шифртекст и IV.
-
-## Важное ограничение Home Assistant
-
-Компактная локальная LLM (`GigaEdge-LLM`) имеет контекст **3072 токена**. Если в Home Assistant экспонировано много
-сущностей, `context-snapshot` становится слишком большим (в тесте 17,8 КБ) и модель отвечает fallback-текстом
-(`LLM context overflow`). По инструкции этапа 10 откройте в HA доступ только к одной тестовой лампе и одному
-датчику температуры: Настройки → Голосовые помощники (Voice assistants) → **Expose / Показать**. При snapshot
-2,5–2,7 КБ сцена помещается в контекст и ответы идут от LLM. Приложение не меняет права и экспозицию HA
-самостоятельно.
+- Установка/обновление с тем же ключом (versionCode 8 поверх локальной 0.6.1-сборки): настройки
+  (`BEEP`, `SHORT`, continuation 20 с, wake `HIGH`, noise on), `test_mcp_prefs`, модель (82 файла, 604 МиБ,
+  MD5 overrides) и разрешения сохранились; новый ключ `volume_normalization_enabled` отсутствовал в старых prefs и
+  безопасно прочитан как `false`.
+- Чистая установка 0.7.0: приложение запускается, при отсутствии модели показывает понятную preflight-ошибку;
+  после восстановления модели (82 файла, 604 МиБ) движок стартует в локальном режиме и останавливается без утечек.
+- Три цикла Start/Stop в режиме `BEEP` + включённое шумоподавление: каждый цикл — `part tts skipped`, Enhance
+  `active=true`, Stop → `Enhance processor closed`, `AudioRecord released`, `service stopped`; `FATAL`/`AndroidRuntime`
+  crash нет.
+- Кнопка сброса настроек: подтверждение → настройки возвращаются к дефолтам (`assistant_prefs` пуст), переключатели
+  Audio выключаются, `test_mcp_prefs` не затронут.
+- Ранее в этапах 1–8 проверены: выбор комнаты, режимы ответа (старт/состав частей), продолжение диалога и стили
+  (конфиги), чувствительность spotter и диагностика score, диагностика/экспорт, журнал/retention, Model Manager
+  (загрузка/rollback/cancel/resume/preflight), реальная обработка Enhance (`quality48`, телеметрия ~3–8 мс на
+  50-мс чанк, `noise_processing_ms` в диагностике).
+- **Не проверено полностью (ручные сценарии):** акустические 20 фраз на сценарий on/off в 5 условиях; 60-минутный
+  тест 20 мин VOICE + 20 мин BEEP + 20 мин BEEP+Enhance; 30-минутный CPU/thermal/battery soak Enhance; 30 попыток
+  калибровки Wake Word на пресет; реальные голосовые циклы VOICE/BEEP/SILENT (10 циклов), clarification follow-up,
+  продолжение диалога голосом; HA MCP после обновления (токен вводится пользователем).
 
 ## Как это устроено
 
 ```text
 MainActivity ──bind──► AssistantService (foreground, type=microphone, WakeLock, аудио-фокус)
-                              │
-                              ▼
-                    NativeRuntimeController (AudioRecord 16 кГц → native; TTS → AudioTrack 24 кГц)
-                              │ JNI
-                              ▼
-                    native_engine.cpp (RuntimeManager/Runtime Giga Edge SDK)
-                              │
-        spotter → offline_assistant (EOU + ASR) → function_calling (LLM) → TTS (VITS)
-                              │
-        local: config.local_dialogue.yaml (без сети и инструментов)
-        Test MCP: config.yaml → mcp → mcp_http → web_transport_curl → virtual_house (HTTP, LAN)
-        Home Assistant: config.yaml → mcp → mcp_http → web_transport_curl (HTTPS + CA) → HA MCP Server
-                        Authorization: Bearer <токен из Android Keystore>, токен не логируется
+  │                              │
+  │                              ├─ NativeRuntimeController (AudioRecord 16 кГц → [Enhance] → native; TTS → AudioTrack)
+  │                              │        └─ NoiseSuppressionController / AudioPreprocessor (GigaEdge Enhance AAR)
+  │                              ├─ DiagnosticsRecorder ← native diag events + системные метрики
+  │                              ├─ CommandHistoryRepository (SQLite, opt-in)
+  │                              └─ ReplyOutputController (VOICE / BEEP / SILENT)
+  ├─ SettingsActivity (комната, ответ, стиль, продолжение, Wake, аудио/Enhance, журнал, сброс)
+  ├─ DiagnosticsActivity (PSS/CPU/thermal/battery/latency, экспорт JSON)
+  ├─ CommandHistoryActivity (фильтры, детали, экспорт JSON/CSV)
+  ├─ ModelsActivity + ModelDownloadService (pinned-каталог, HF HTTPS, SHA-256, staging/backup/rollback)
+  └─ HomeAssistantSettingsActivity (URL, токен в Android Keystore, Connect/Disconnect, tools/entities)
+                               │ JNI
+                               ▼
+                     native_engine.cpp (RuntimeManager/Runtime Giga Edge SDK)
+                               │
+       spotter → offline_assistant (EOU + ASR) → function_calling (LLM) → TTS (VITS)
+                               │
+       local: config.gigaedge.local.yaml (без сети) / MCP room+style override
+       Test MCP / Home Assistant: config.gigaedge.mcp.yaml → mcp → mcp_http → curl (HTTPS + CA)
 ```
+
+- Настройки и overrides: `AssistantSettingsRepository` (`assistant_prefs`, schema 1) и генерация app-managed
+  `config.gigaedge.*.yaml` в каталоге модели (`local`, `mcp`, `continuation`, `spotter`) без изменения upstream
+  файлов; исходные `config.yaml`/`config.local_dialogue.yaml` не затрагиваются.
+- Runtime SDK: `stage9`-пресет (см. `sdk-preset/stage9.cmake`), stripped `libgiga_edge_runtime.so` 46 500 432 байта.
+- Публичные URL только HTTPS, кроме явно включаемого локального Test MCP; `usesCleartextTraffic="true"` оставлен
+  для локального `http` Test MCP/HA.
 
 ## Структура репозитория
 
 ```text
 .
-├─ README.md                  # этот файл — описание проекта
-├─ PROGRESS.md                # подробный журнал этапов 0–10: что сделано, как проверено, ограничения
-├─ dist/                      # готовый APK (GigaEdgeAndroid-0.6.1.apk) и SHA256SUMS.txt
-├─ .gitignore
+├─ README.md                  # этот файл
+├─ RELEASE_NOTES.md           # изменения релиза 0.7.0
+├─ PROGRESS.md                # журнал этапов 0–9: изменения, проверки, ограничения
+├─ dist/                      # GigaEdgeAndroid-0.7.0.apk, 0.6.1.apk и SHA256SUMS.txt
 └─ GigaEdgeAndroid/           # Android-проект (Gradle 8.10.2, AGP 8.7.3, Kotlin 2.0.21)
-   ├─ README.md               # подробная техническая инструкция: сборка SDK/APK, модель, HA, Test MCP, логи
-   ├─ sdk-preset/stage9.cmake # локальный CMake-пресет Giga Edge SDK для Android (mcp, mcp_http, web_transport_curl, …)
-   ├─ model-overrides/        # core/config.stage6.yaml и function_calling/model/config.local_dialogue.yaml
-   ├─ app/src/main/cpp/native_engine.cpp     # JNI-мост, выбор графа, MCP-транспорт, логи
-   ├─ app/src/main/java/com/gigaedge/android/
-   │  ├─ MainActivity.kt, AssistantService.kt, NativeRuntimeController.kt, AudioProbeController.kt
-   │  ├─ TestMcpSettings.kt, HomeAssistantSettings.kt, CaBundle.kt, HomeAssistantSettingsActivity.kt
-   ├─ app/src/main/res/ …                    # layout/activity_main.xml, activity_ha_settings.xml, строки, темы
-   └─ app/src/main/assets/cacert.pem         # Mozilla CA bundle для HTTPS (снимок curl.se от 2026-12-03)
+   ├─ README.md               # подробная техническая документация
+   ├─ sdk-preset/stage9.cmake # пресет Giga Edge SDK для Android
+   ├─ model-overrides/        # локальные overrides (core, local dialogue)
+   ├─ licenses/giga-edge-enhance/  # MIT + third-party notices Enhance
+   └─ app/
+      ├─ libs/                # pinned AAR Enhance SDK + model quality48
+      └─ src/main/            # Kotlin, JNI, ресурсы, assets
 ```
 
-Подробности, скриншоты логов, команды сборки и ограничения — в **[GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md)**.
-История разработки по этапам — в **[PROGRESS.md](PROGRESS.md)**.
+Подробная техническая документация — в **[GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md)**.
+История разработки — в **[PROGRESS.md](PROGRESS.md)**.
 
 ## Требования
 
@@ -277,16 +283,16 @@ MainActivity ──bind──► AssistantService (foreground, type=microphone, 
 | Android NDK | 29.0.14206865 (r29) |
 | CMake | 3.22.1 (из Android SDK) + Ninja |
 | Gradle / AGP / Kotlin | 8.10.2 (wrapper) / 8.7.3 / 2.0.21 |
-| Устройство | любой Android 13+ (API 31+), `arm64-v8a` (тестировалось на POCO M4 Pro 4G) |
+| Устройство | любой Android 13+ (API 31+), `arm64-v8a` |
 
 GigaEdge Enhance Android SDK v1.0.0 и модель `quality48` подключены локальными AAR в
-`GigaEdgeAndroid/app/libs/` (официальный release, SHA-256 зафиксированы в `PROGRESS.md`).
-Лицензия и third-party notices — в `licenses/giga-edge-enhance/`.
+`GigaEdgeAndroid/app/libs/` (SHA-256 — в `PROGRESS.md`); лицензии и third-party notices —
+в `GigaEdgeAndroid/licenses/giga-edge-enhance/`.
 
 ## Сборка runtime SDK
 
 Понадобятся исходники [Giga Edge SDK](https://github.com/salute-developers/giga-edge-sdk) (ветка `main`) и
-локальный пресет из этого репозитория `GigaEdgeAndroid/sdk-preset/stage9.cmake`.
+локальный пресет `GigaEdgeAndroid/sdk-preset/stage9.cmake`:
 
 ```bash
 # из корня giga-edge-sdk (Git Bash в окружении vcvars64)
@@ -304,63 +310,57 @@ cp build_android_arm64/giga_edge/giga_edge/libgiga_edge_runtime.so \
    build_android_arm64/install/lib/libgiga_edge_runtime.so
 ```
 
-Пресет `stage9` включает модули `assistant_core common events features function_calling llm mcp mcp_http model
-personalization smart_home_ha spotter synthesis_text tts web web_transport_curl` и бэкенды TFLite, ONNX Runtime,
-VITS, llama.cpp. Проверенный stripped runtime: 46 488 160 байт, SHA-256
-`4B51F684106CE2B3DCDEB430A120D15513EFD2DFEB874D1F3530E78045CC69F0`.
-
 ## Сборка APK из исходников
-
-Если вы не хотите собирать сами — используйте готовый APK из раздела «Готовая сборка (APK)» выше.
 
 ```powershell
 cd GigaEdgeAndroid
-.\gradlew.bat assembleDebug --console=plain
+.\gradlew.bat testDebugUnitTest assembleDebug --console=plain
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 & $adb install -r .\app\build\outputs\apk\debug\app-debug.apk
 & $adb shell am start -W -n com.gigaedge.android/.MainActivity
 ```
 
-Gradle по умолчанию ищет runtime SDK в `../giga-edge-sdk/build_android_arm64/install` (рядом с папкой
-репозитория); другой путь задаётся так: `.\gradlew.bat assembleDebug -PgigaEdgeInstallDir=<путь>\install`.
-Собранный APK кладётся в `GigaEdgeAndroid/app/build/outputs/apk/debug/app-debug.apk`; чтобы обновить готовую сборку
-в репозитории, скопируйте его в `dist/` и обновите `dist/SHA256SUMS.txt`.
-
-Модели (~604 МиБ) в APK не входят и кладутся на телефон вручную (см. раздел «Установка готового APK», шаг 4, и
-[GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md#модель-на-телефоне)).
+Gradle по умолчанию ищет runtime SDK в `../giga-edge-sdk/build_android_arm64/install`; другой путь задаётся
+`-PgigaEdgeInstallDir=<путь>\install`. Готовый APK для `dist/` копируется из
+`GigaEdgeAndroid/app/build/outputs/apk/debug/app-debug.apk` с обновлением `dist/SHA256SUMS.txt`.
 
 ## Настройка Home Assistant (кратко)
 
-1. В Home Assistant (2026.9+; проверено на 2026.12.3) включите интеграцию **Model Context Protocol Server**, создайте
-   отдельного пользователя с минимальными правами и его **Long-Lived Access Token**.
-2. В Настройки → Голосовые помощники → Expose оставьте доступными только одну тестовую лампу и один датчик
-   температуры (см. ограничение про размер контекста выше).
-3. В приложении: главный экран → **«Настройки Home Assistant…»** → укажите MCP URL вашего HA вместо
-   placeholder-примера `https://ha.example.com/api/mcp/assist`, вставьте токен, включите **Connect to Home
-   Assistant**, нажмите **«Сохранить»**.
-4. На главном экране нажмите **«Запустить»**, дождитесь «Слушает». На экране настроек HA отображаются состояние
-   подключения, доступные tools и сущности.
-5. Проверьте чтение датчика и управление одной лампой. Для отключения интеграции и удаления токена используйте
+1. В Home Assistant включите интеграцию **Model Context Protocol Server**, создайте отдельного пользователя с
+   минимальными правами и его **Long-Lived Access Token**.
+2. В Настройки → Голосовые помощники → Expose оставьте минимальную экспозицию (одна тестовая лампа и один датчик
+   температуры) — компактная LLM имеет контекст 3072 токена.
+3. В приложении: прокрутите главный экран → **«Настройки Home Assistant…»** → укажите MCP URL вместо placeholder
+   `https://ha.example.com/api/mcp/assist`, вставьте токен, включите **Connect to Home Assistant**, сохраните.
+4. На главном экране **«Запустить»**; на экране HA отображаются состояние, tools и сущности. Для отключения —
    **«Отключить и удалить токен»**.
 
-Токен не коммитьте и не пересылайте в чатах; вводите его только в приложении.
+Токен хранится зашифрованным в Android Keystore (AES-256-GCM), не пишется в логи и не коммитится.
 
 ## Ограничения
 
-- Компактная LLM рассчитана на команды умного дома; фразы вне домена она может отклонить. При большой экспозиции
-  HA сцена не помещается в контекст 3072 токена — нужна минимальная экспозиция Assist.
-- Длительный тест 30–60 минут (расход батареи и нагрев) не выполнялся. Негативные сценарии (неверный/отозванный
-  токен, таймаут, недоступный сервер, ошибки разрешений и аудио-фокуса) реализованы с понятными ошибками, но на
-  устройстве отдельно не воспроизводились.
-- `resources/templates/list` в HA MCP Server 2026.12.3 не поддерживается (`-32601`, не критично для работы).
-- `usesCleartextTraffic="true"` оставлен в манифесте ради локального Test MCP и локального http-HA; боевой HA
-  работает по HTTPS. CA bundle — статический снимок Mozilla (2026-12-03) в APK.
-- Исходники SDK, runtime и модели не входят в репозиторий; для сборки нужен отдельно собранный Giga Edge SDK.
+- **Не завершены длительные и акустические проверки ТЗ:** 60-минутный тест (20 мин VOICE + 20 мин BEEP + 20 мин
+  BEEP+Enhance, экран погашен), 30-минутный CPU/thermal/battery soak Enhance, акустические 20 фраз на сценарий on/off
+  в 5 условиях (тишина/вентилятор/1–2 м/музыка-ТВ/тишина), 30 попыток калибровки Wake Word на пресет и реальные
+  голосовые циклы VOICE/BEEP/SILENT. Результаты этих проверок нужно внести в `PROGRESS.md` до финального релиза
+  по Definition of Done.
+- Значения Wake Word `LOW=0.60`, `NORMAL=0.518`, `HIGH=0.48` предварительны до ручной калибровки; порог применяется
+  только после перезапуска ассистента.
+- GigaEdge Enhance: модель `quality48` встроена в APK; при включении/смене features ~100 мс прогрев SDK; fallback
+  при ошибке/перегрузке переводит поток на raw PCM, повторная попытка — после переключения настройки или перезапуска.
+- `llm_first_token_ms` в диагностике — N/A (SDK не отдаёт timestamp первого токена).
+- Публичный APK 0.6.1 и 0.7.0 подписаны разными debug-ключами; обновление поверх 0.6.1 требует удаления старой
+  версии (данные и модели при этом удаляются).
+- `resources/templates/list` в HA MCP Server 2026.12.3 не поддерживается (`-32601`, не критично).
+- `usesCleartextTraffic="true"` оставлен для локального Test MCP/`http` HA; CA bundle — статический снимок Mozilla
+  (2026-12-03).
+- Исходники Giga Edge SDK, runtime и основные модели не входят в репозиторий.
 
 ## Ссылки
 
-- **Исходный Giga Edge SDK:** <https://github.com/salute-developers/giga-edge-sdk>
-- Пример `offline_assistant` (Home Assistant + virtual_house): <https://github.com/salute-developers/giga-edge-sdk/tree/main/example/offline_assistant>
+- [RELEASE_NOTES.md](RELEASE_NOTES.md)
+- [GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md)
+- [PROGRESS.md](PROGRESS.md)
+- Giga Edge SDK: <https://github.com/salute-developers/giga-edge-sdk>
+- GigaEdge Enhance: <https://github.com/salute-developers/giga-edge-enhance>
 - Модели: [ai-sage/GigaEdge-Models](https://huggingface.co/ai-sage/GigaEdge-Models), [ai-sage/GigaEdge-LLM](https://huggingface.co/ai-sage/GigaEdge-LLM)
-- Подробная документация приложения: [GigaEdgeAndroid/README.md](GigaEdgeAndroid/README.md)
-- Журнал этапов 0–10: [PROGRESS.md](PROGRESS.md)

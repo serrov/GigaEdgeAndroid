@@ -80,6 +80,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     private lateinit var enhanceTelemetryText: TextView
     private lateinit var enhanceWarningText: TextView
     private lateinit var enhanceActionStatusText: TextView
+    private lateinit var resetButton: Button
     private lateinit var backButton: Button
 
     private var assistantService: AssistantService? = null
@@ -177,6 +178,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
         enhanceTelemetryText = findViewById(R.id.enhanceTelemetryText)
         enhanceWarningText = findViewById(R.id.enhanceWarningText)
         enhanceActionStatusText = findViewById(R.id.enhanceActionStatusText)
+        resetButton = findViewById(R.id.settingsResetButton)
         backButton = findViewById(R.id.settingsBackButton)
 
         savedSettings = AssistantSettingsRepository.load(this)
@@ -243,6 +245,7 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
 
         roomRefreshButton.setOnClickListener { refreshRoomCatalog() }
         roomSaveButton.setOnClickListener { saveRoomSelection() }
+        resetButton.setOnClickListener { confirmResetSettings() }
         backButton.setOnClickListener { finish() }
     }
 
@@ -622,6 +625,42 @@ class SettingsActivity : Activity(), AssistantService.UiListener {
     }
 
     private fun formatThreshold(value: Float): String = String.format(Locale.US, "%.3f", value)
+
+    private fun confirmResetSettings() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_reset_title)
+            .setMessage(R.string.settings_reset_message)
+            .setPositiveButton(R.string.settings_reset_confirm) { _, _ -> resetAllSettings() }
+            .setNegativeButton(R.string.settings_reset_cancel, null)
+            .show()
+    }
+
+    private fun resetAllSettings() {
+        try {
+            AssistantSettingsRepository.reset(this)
+            savedSettings = AssistantSettingsRepository.load(this)
+            assistantService?.applyNoiseSuppressionSetting(false)
+            assistantService?.applyVolumeNormalizationSetting(false)
+            refreshRoomCatalog()
+            renderReplyMode()
+            renderReplyStyle()
+            renderContinuation()
+            renderWakeSensitivity()
+            renderHistory()
+            renderAudio()
+            enhanceActionStatusText.text = getString(
+                if (isEngineActive()) R.string.settings_reset_done_active
+                else R.string.settings_reset_done_offline
+            )
+            updateWakeDiagnostics()
+        } catch (error: Exception) {
+            Log.e(TAG, "settings reset failed: ${error.javaClass.simpleName}")
+            enhanceActionStatusText.text = getString(
+                R.string.settings_reset_error,
+                error.message ?: error.javaClass.simpleName
+            )
+        }
+    }
 
     private fun renderAudio() {
         loadingAudio = true

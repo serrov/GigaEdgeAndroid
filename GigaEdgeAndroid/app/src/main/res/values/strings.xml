@@ -156,6 +156,14 @@
     <string name="assistant_settings_title">Настройки ассистента</string>
     <string name="assistant_settings_subtitle">Единые настройки Giga Edge. Секреты Home Assistant остаются на отдельном экране Home Assistant.</string>
     <string name="settings_back">Назад</string>
+    <string name="settings_reset">Сбросить настройки ассистента</string>
+    <string name="settings_reset_title">Сбросить настройки?</string>
+    <string name="settings_reset_message">Настройки ассистента вернутся к значениям по умолчанию: ответ VOICE, стиль NORMAL, продолжение выкл, комната не задана, Wake Word NORMAL (порог 0.518), Enhance (шумоподавление и нормализация) выкл, журнал команд выкл.\n\nТокены и настройки Home Assistant/Test MCP, модели и записи журнала команд не удаляются.</string>
+    <string name="settings_reset_confirm">Сбросить</string>
+    <string name="settings_reset_cancel">Отмена</string>
+    <string name="settings_reset_done_active">Настройки сброшены к значениям по умолчанию. Аудио/Enhance применены сразу; остальные изменения вступят в силу после перезапуска ассистента.</string>
+    <string name="settings_reset_done_offline">Настройки сброшены к значениям по умолчанию и будут применены при следующем запуске ассистента.</string>
+    <string name="settings_reset_error">Не удалось сбросить настройки: %1$s</string>
     <string name="settings_reply_title">Режим ответа</string>
     <string name="settings_reply_note">Голосовой ответ озвучивает ответ через TTS. Сигналы заменяют речь короткими тонами. Без звука — только текст в интерфейсе.</string>
     <string name="settings_reply_voice">Голосовой ответ</string>
